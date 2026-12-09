@@ -17,6 +17,11 @@ use crate::ui;
 pub const APP_TITLE: &str = "OpenCode Go 用量监控";
 pub const LOGICAL_WIDTH: f32 = 760.0;
 pub const LOGICAL_HEIGHT: f32 = 600.0;
+pub const POPUP_TITLE: &str = "OpenCode Go 总览";
+pub const POPUP_WIDTH: i32 = 420;
+pub const POPUP_HEIGHT: i32 = 560;
+pub const POPUP_MIN_WIDTH: i32 = 360;
+pub const POPUP_MIN_HEIGHT: i32 = 420;
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 const COPY_FEEDBACK: Duration = Duration::from_secs(2);
@@ -119,6 +124,12 @@ pub struct App {
     pub overview_search: String,
     /// 是否是从总览进入的 Dashboard（显示「返回总览」）；仅内存状态。
     pub overview_back: bool,
+    /// 悬浮总览窗口是否打开；与配置同步。
+    pub popup_open: bool,
+    /// 悬浮总览最近一帧的外框位置（逻辑点），关闭或退出时写回配置。
+    pub popup_outer: Option<(i32, i32)>,
+    /// 悬浮总览最近一帧的内框尺寸（逻辑点）。
+    pub popup_size: Option<(i32, i32)>,
     pub startup_warning: Option<String>,
     /// 仅 debug 构建可置 true；release 始终 false。
     pub fixture_mode: bool,
@@ -127,6 +138,7 @@ pub struct App {
     /// 进入表单时请求聚焦名称输入框。
     pub focus_name: bool,
     last_window_position: Option<(i32, i32)>,
+    last_window_size: Option<(i32, i32)>,
     dark_title_bar: bool,
     ctx: egui::Context,
     tx: Sender<WorkerMsg>,
@@ -200,6 +212,9 @@ impl App {
         }
 
         let (tx, rx) = mpsc::channel();
+        let popup_open = config.popup_open;
+        let popup_outer = config.popup_x.zip(config.popup_y);
+        let popup_size = config.popup_w.zip(config.popup_h);
         Self {
             config,
             accounts,
@@ -221,11 +236,15 @@ impl App {
             overview_layout: OverviewLayout::Table,
             overview_search: String::new(),
             overview_back: false,
+            popup_open,
+            popup_outer,
+            popup_size,
             startup_warning,
             fixture_mode: false,
             next_refresh: Instant::now() + REFRESH_INTERVAL,
             focus_name,
             last_window_position: None,
+            last_window_size: None,
             dark_title_bar: false,
             ctx,
             tx,
@@ -527,6 +546,47 @@ impl App {
         self.copied_until = None;
     }
 
+    /// 悬浮总览的内框尺寸：保存值夹在最小尺寸与合理上限之间。
+    pub fn popup_inner_size(&self) -> (f32, f32) {
+        let width = self
+            .config
+            .popup_w
+            .unwrap_or(POPUP_WIDTH)
+            .clamp(POPUP_MIN_WIDTH, 3840);
+        let height = self
+            .config
+            .popup_h
+            .unwrap_or(POPUP_HEIGHT)
+            .clamp(POPUP_MIN_HEIGHT, 2160);
+        (width as f32, height as f32)
+    }
+
+    /// 侧栏「悬浮总览」开关：翻转后立即持久化，重启仍保持状态。
+    pub fn toggle_popup(&mut self) {
+        self.popup_open = !self.popup_open;
+        self.persist_popup_state();
+        self.ctx.request_repaint();
+    }
+
+    /// 用户点击悬浮窗标题栏关闭：下一帧不再 show viewport。
+    pub fn note_popup_closed(&mut self) {
+        self.popup_open = false;
+        self.persist_popup_state();
+    }
+
+    fn persist_popup_state(&mut self) {
+        self.config.popup_open = self.popup_open;
+        if let Some((x, y)) = self.popup_outer {
+            self.config.popup_x = Some(x);
+            self.config.popup_y = Some(y);
+        }
+        if let Some((w, h)) = self.popup_size {
+            self.config.popup_w = Some(w);
+            self.config.popup_h = Some(h);
+        }
+        let _ = config::save(&self.config);
+    }
+
     /// 下一次自动刷新剩余秒数，供状态栏倒计时。
     pub fn seconds_until_refresh(&self) -> i64 {
         self.next_refresh
@@ -803,14 +863,26 @@ impl App {
     }
 
     fn observe_window(&mut self) {
-        let state = self
-            .ctx
-            .input(|input| (input.viewport().outer_rect, input.viewport().minimized));
-        if let (Some(rect), Some(false) | None) = (state.0, state.1) {
+        let (outer, inner, minimized) = self.ctx.input(|input| {
+            let viewport = input.viewport();
+            (viewport.outer_rect, viewport.inner_rect, viewport.minimized)
+        });
+        if minimized == Some(true) {
+            return;
+        }
+        if let Some(rect) = outer {
             self.last_window_position = Some((
                 rect.min.x.round() as i32,
                 rect.min.y.round() as i32,
             ));
+        }
+        if let Some(rect) = inner {
+            if rect.width() > 0.0 && rect.height() > 0.0 {
+                self.last_window_size = Some((
+                    rect.width().round() as i32,
+                    rect.height().round() as i32,
+                ));
+            }
         }
     }
 
@@ -818,8 +890,21 @@ impl App {
         if let Some((x, y)) = self.last_window_position {
             self.config.window_x = Some(x);
             self.config.window_y = Some(y);
-            let _ = config::save(&self.config);
         }
+        if let Some((w, h)) = self.last_window_size {
+            self.config.window_w = Some(w.max(LOGICAL_WIDTH as i32));
+            self.config.window_h = Some(h.max(LOGICAL_HEIGHT as i32));
+        }
+        self.config.popup_open = self.popup_open;
+        if let Some((x, y)) = self.popup_outer {
+            self.config.popup_x = Some(x);
+            self.config.popup_y = Some(y);
+        }
+        if let Some((w, h)) = self.popup_size {
+            self.config.popup_w = Some(w);
+            self.config.popup_h = Some(h);
+        }
+        let _ = config::save(&self.config);
     }
 }
 
@@ -829,6 +914,17 @@ impl eframe::App for App {
         self.observe_window();
         self.tick();
         ui::show(self, ui);
+
+        if self.popup_open {
+            // 立即视口会借用 App；先克隆 Context，避免与主界面绘制冲突。
+            let ctx = self.ctx.clone();
+            let popup = ui::popup(self, &ctx);
+            self.popup_outer = popup.outer.or(self.popup_outer);
+            self.popup_size = popup.size.or(self.popup_size);
+            if popup.closed {
+                self.note_popup_closed();
+            }
+        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

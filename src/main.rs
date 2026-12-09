@@ -60,11 +60,13 @@ fn main() {
 
     let (startup_config, startup_warning) = config::load();
     let position = initial_position(&startup_config);
+    let (width, height) = restored_window_size(&startup_config);
     let mut viewport = ViewportBuilder::default()
         .with_title(WINDOW_TITLE)
-        .with_inner_size([app::LOGICAL_WIDTH, app::LOGICAL_HEIGHT])
-        .with_resizable(false)
-        .with_maximize_button(false);
+        .with_inner_size([width, height])
+        .with_min_inner_size([app::LOGICAL_WIDTH, app::LOGICAL_HEIGHT])
+        .with_resizable(true)
+        .with_maximize_button(true);
     if let Some(position) = position {
         viewport = viewport.with_position(position);
     }
@@ -99,18 +101,38 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// 配置中保存的逻辑尺寸，缺失或过小时回退到设计基准 760x600。
+pub fn restored_window_size(config: &config::Config) -> (f32, f32) {
+    let width = config
+        .window_w
+        .filter(|width| *width > 0)
+        .map_or(app::LOGICAL_WIDTH, |width| width as f32)
+        .max(app::LOGICAL_WIDTH);
+    let height = config
+        .window_h
+        .filter(|height| *height > 0)
+        .map_or(app::LOGICAL_HEIGHT, |height| height as f32)
+        .max(app::LOGICAL_HEIGHT);
+    (width, height)
+}
+
 /// 配置中的位置是逻辑点；只有换算成物理像素后与某显示器工作区相交
 /// 至少 80x40 才恢复，否则交给 eframe 居中。
 fn initial_position(config: &config::Config) -> Option<Pos2> {
     let (x, y) = (config.window_x?, config.window_y?);
+    let (width, height) = restored_window_size(config);
+    visible_position(x, y, width, height)
+}
+
+/// 校验保存的位置是否仍与某显示器工作区相交至少 80x40；
+/// 主窗口与悬浮总览共用。返回值是逻辑点坐标。
+pub fn visible_position(x: i32, y: i32, width: f32, height: f32) -> Option<Pos2> {
     let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
-    let width = app::LOGICAL_WIDTH * scale;
-    let height = app::LOGICAL_HEIGHT * scale;
     let candidate = RECT {
         left: x,
         top: y,
-        right: x + width.round() as i32,
-        bottom: y + height.round() as i32,
+        right: x + (width * scale).round() as i32,
+        bottom: y + (height * scale).round() as i32,
     };
     unsafe {
         let monitor = MonitorFromRect(&candidate, MONITOR_DEFAULTTONULL);
@@ -178,6 +200,31 @@ fn message_box(text: &str) {
             PCWSTR::from_raw(text.as_ptr()),
             PCWSTR::from_raw(caption.as_ptr()),
             MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restored_window_size_falls_back_and_clamps() {
+        let mut config = config::Config::default();
+        assert_eq!(
+            restored_window_size(&config),
+            (app::LOGICAL_WIDTH, app::LOGICAL_HEIGHT)
+        );
+
+        config.window_w = Some(1200);
+        config.window_h = Some(800);
+        assert_eq!(restored_window_size(&config), (1200.0, 800.0));
+
+        config.window_w = Some(10);
+        config.window_h = Some(-5);
+        assert_eq!(
+            restored_window_size(&config),
+            (app::LOGICAL_WIDTH, app::LOGICAL_HEIGHT)
         );
     }
 }

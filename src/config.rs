@@ -23,6 +23,20 @@ pub struct Config {
     pub accounts: Vec<AccountConfig>,
     pub window_x: Option<i32>,
     pub window_y: Option<i32>,
+    #[serde(default)]
+    pub window_w: Option<i32>,
+    #[serde(default)]
+    pub window_h: Option<i32>,
+    #[serde(default)]
+    pub popup_open: bool,
+    #[serde(default)]
+    pub popup_x: Option<i32>,
+    #[serde(default)]
+    pub popup_y: Option<i32>,
+    #[serde(default)]
+    pub popup_w: Option<i32>,
+    #[serde(default)]
+    pub popup_h: Option<i32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -45,6 +59,13 @@ impl Default for Config {
             accounts: Vec::new(),
             window_x: None,
             window_y: None,
+            window_w: None,
+            window_h: None,
+            popup_open: false,
+            popup_x: None,
+            popup_y: None,
+            popup_w: None,
+            popup_h: None,
         }
     }
 }
@@ -274,11 +295,73 @@ mod tests {
             accounts: vec![first, account(7, "Backup")],
             window_x: Some(120),
             window_y: Some(-40),
+            window_w: Some(1200),
+            window_h: Some(800),
+            popup_open: true,
+            popup_x: Some(900),
+            popup_y: Some(120),
+            popup_w: Some(420),
+            popup_h: Some(560),
         };
 
         save_to(&path, &config).unwrap();
         let (loaded, warning) = load_from(&path);
         assert!(warning.is_none());
+        assert_eq!(loaded, config);
+    }
+
+    #[test]
+    fn legacy_json_without_new_fields_still_loads() {
+        let dir = TempDir::new("legacy");
+        let path = dir.file("config.json");
+        fs::write(
+            &path,
+            r#"{
+              "version": 1,
+              "install_id": "0123456789abcdef0123456789abcdef",
+              "selected_account": 7,
+              "accounts": [],
+              "window_x": 10,
+              "window_y": 20
+            }"#,
+        )
+        .unwrap();
+
+        let (loaded, warning) = load_from(&path);
+        assert!(warning.is_none(), "unexpected warning: {warning:?}");
+        assert_eq!(loaded.window_x, Some(10));
+        assert_eq!(loaded.window_y, Some(20));
+        assert_eq!(loaded.window_w, None);
+        assert_eq!(loaded.window_h, None);
+        assert!(!loaded.popup_open);
+        assert_eq!(loaded.popup_x, None);
+        assert_eq!(loaded.popup_y, None);
+        assert_eq!(loaded.popup_w, None);
+        assert_eq!(loaded.popup_h, None);
+    }
+
+    #[test]
+    fn popup_state_round_trips() {
+        let dir = TempDir::new("popup");
+        let path = dir.file("config.json");
+
+        let config = Config {
+            popup_open: true,
+            popup_x: Some(1280),
+            popup_y: Some(64),
+            popup_w: Some(480),
+            popup_h: Some(640),
+            ..Config::default()
+        };
+        save_to(&path, &config).unwrap();
+
+        let (loaded, warning) = load_from(&path);
+        assert!(warning.is_none());
+        assert!(loaded.popup_open);
+        assert_eq!(loaded.popup_x, Some(1280));
+        assert_eq!(loaded.popup_y, Some(64));
+        assert_eq!(loaded.popup_w, Some(480));
+        assert_eq!(loaded.popup_h, Some(640));
         assert_eq!(loaded, config);
     }
 
@@ -294,6 +377,13 @@ mod tests {
             accounts: vec![account(42, "主账户"), account(7, "Backup")],
             window_x: None,
             window_y: None,
+            window_w: None,
+            window_h: None,
+            popup_open: false,
+            popup_x: None,
+            popup_y: None,
+            popup_w: None,
+            popup_h: None,
         };
         save_to(&path, &config).unwrap();
 
