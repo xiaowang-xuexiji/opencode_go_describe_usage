@@ -1,0 +1,1288 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenCode Go 用量监控 · 设计评审稿</title>
+<style>
+  :root {
+    --bg: #0D1117;
+    --sidebar: #10151C;
+    --card: #161B22;
+    --input: #0D1117;
+    --border: #21262D;
+    --text: #E6EDF3;
+    --muted: #8B949E;
+    --accent: #2F81F7;
+    --accent-hover: #4C94FF;
+    --selected: #1F2A3A;
+    --hover-row: #1B222C;
+    --success: #3FB950;
+    --warning: #D29922;
+    --danger: #F85149;
+    --button: #21262D;
+    --button-hover: #30363D;
+    --pill-success-bg: #12261A;
+    --pill-warning-bg: #2A2110;
+    --pill-danger-bg: #2D1517;
+    --pill-accent-bg: #132238;
+    --pill-gray-bg: #1C2128;
+    --main-text: #0B0F14;
+    --ui: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    --mono: Consolas, "Cascadia Mono", monospace;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body { margin: 0; padding: 0; }
+  html { color-scheme: dark; }
+
+  body {
+    background: #05070A;
+    color: #C9D1D9;
+    font-family: var(--ui);
+    padding: 20px 24px 48px;
+  }
+
+  /* ---------- review strip (outside the app pixel spec) ---------- */
+  .review {
+    max-width: 1180px;
+    margin: 0 auto 18px;
+    background: #101318;
+    border: 1px solid #262B33;
+    border-radius: 8px;
+    padding: 12px 14px 10px;
+    font-size: 13px;
+  }
+  .review-title { color: #E6EDF3; font-weight: 600; margin-bottom: 10px; font-size: 13px; }
+  .review-title span { color: #7D8590; font-weight: 400; }
+  .review-row { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+  .review-row label { display: inline-flex; align-items: center; gap: 6px; color: #AAB4BF; }
+  .review-row select {
+    font-family: var(--ui);
+    font-size: 12px;
+    color: #E6EDF3;
+    background: #1B2028;
+    border: 1px solid #30363D;
+    border-radius: 5px;
+    padding: 4px 6px;
+    min-width: 120px;
+  }
+  .review-row label.chk { cursor: pointer; }
+  .review-row input[type="checkbox"] { accent-color: #2F81F7; }
+  .review-hint { margin-top: 8px; color: #7D8590; font-size: 12px; line-height: 17px; }
+  .review-hint b { color: #AAB4BF; font-weight: 600; }
+
+  /* ---------- scaled app stage ---------- */
+  .stage-wrap { position: relative; max-width: 1180px; margin: 0 auto; }
+
+  .scaler { position: absolute; top: 0; left: 0; transform-origin: top left; width: 762px; height: 634px; }
+
+  .window {
+    width: 762px;
+    height: 634px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+
+  .titlebar {
+    height: 32px;
+    line-height: 32px;
+    padding: 0 12px;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 12px;
+    border-bottom: 1px solid var(--border);
+    user-select: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .client {
+    position: relative;
+    width: 760px;
+    height: 600px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--ui);
+    font-size: 13px;
+    line-height: 17px;
+    user-select: none;
+    overflow: hidden;
+  }
+
+  .client input { user-select: text; }
+
+  .abs { position: absolute; }
+
+  .card {
+    position: absolute;
+    background: var(--card);
+    box-shadow: inset 0 0 0 1px var(--border);
+    border-radius: 10px;
+  }
+
+  .sidebar-card {
+    position: absolute;
+    background: var(--sidebar);
+    box-shadow: inset 0 0 0 1px var(--border);
+    border-radius: 10px;
+  }
+
+  .ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .muted { color: var(--muted); }
+
+  .semibold { font-weight: 600; }
+
+  /* sidebar */
+  .sb-title { font-size: 21px; line-height: 24px; font-weight: 600; color: var(--text); }
+  .sb-sub { font-size: 12px; line-height: 16px; color: var(--muted); }
+
+  .sb-viewport {
+    position: absolute;
+    left: 32px;
+    top: 92px;
+    width: 184px;
+    height: 416px;
+    overflow: hidden;
+  }
+  .sb-list { position: relative; }
+
+  .sb-row {
+    position: relative;
+    height: 44px;
+    margin-bottom: 4px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    padding: 0 10px;
+    cursor: pointer;
+  }
+  .sb-row:hover { background: var(--hover-row); }
+  .sb-row.sel { background: var(--selected); }
+  .sb-row.sel::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 3px;
+    height: 44px;
+    background: var(--accent);
+    border-radius: 3px 0 0 3px;
+  }
+  .sb-row.locked { cursor: default; }
+  .sb-row.locked:hover { background: transparent; }
+  .sb-row.sel.locked:hover { background: var(--selected); }
+
+  .sb-name {
+    width: calc(100% - 18px);
+    font-size: 13px;
+    line-height: 17px;
+    color: var(--text);
+  }
+
+  .dot {
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+  .dot-accent { background: var(--accent); }
+  .dot-success { background: var(--success); }
+  .dot-warning { background: var(--warning); }
+  .dot-danger { background: var(--danger); }
+  .dot-gray { background: var(--muted); }
+
+  .sb-empty {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 17px;
+  }
+
+  /* buttons */
+  .btn {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    font-family: var(--ui);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .btn.sm { border-radius: 6px; }
+  .btn.sec { background: var(--button); border-color: var(--button); color: var(--text); }
+  .btn.sec:hover:not(:disabled) { background: var(--button-hover); border-color: var(--button-hover); }
+  .btn.main { background: var(--accent); border-color: var(--accent); color: var(--main-text); font-weight: 600; }
+  .btn.main:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn.danger-text {
+    background: transparent;
+    border-color: transparent;
+    color: var(--danger);
+    justify-content: flex-start;
+    padding: 0 2px;
+  }
+  .btn.danger-text:hover:not(:disabled) { text-decoration: underline; }
+  .btn:disabled {
+    cursor: default;
+    color: var(--muted);
+    background: #1C2128;
+    border-color: var(--border);
+  }
+  .btn.main:disabled { color: var(--muted); background: #1C2128; border-color: var(--border); }
+  .btn:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent); }
+
+  /* pills */
+  .pill {
+    position: absolute;
+    height: 22px;
+    padding: 0 10px;
+    border-radius: 11px;
+    display: inline-flex;
+    align-items: center;
+    font-size: 12px;
+    line-height: 22px;
+    white-space: nowrap;
+  }
+  .pill-success { background: var(--pill-success-bg); color: var(--success); }
+  .pill-warning { background: var(--pill-warning-bg); color: var(--warning); }
+  .pill-danger { background: var(--pill-danger-bg); color: var(--danger); }
+  .pill-accent { background: var(--pill-accent-bg); color: var(--accent); }
+  .pill-gray { background: var(--pill-gray-bg); color: var(--muted); }
+
+  /* dashboard */
+  .account-title {
+    position: absolute;
+    left: 248px;
+    top: 20px;
+    width: 364px;
+    height: 34px;
+    font-size: 27px;
+    line-height: 34px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .plan-label { font-size: 12px; line-height: 16px; color: var(--muted); }
+  .plan-big { display: flex; align-items: baseline; gap: 6px; }
+  .plan-big .num { font-size: 37px; line-height: 37px; font-weight: 600; color: var(--text); }
+  .plan-big .unit { font-size: 15px; line-height: 20px; color: var(--muted); }
+  .plan-end-label { font-size: 12px; line-height: 16px; color: var(--muted); }
+  .plan-end-value { font-size: 13px; line-height: 17px; color: var(--text); margin-top: 8px; }
+
+  .quota-title { font-size: 15px; line-height: 20px; font-weight: 600; color: var(--text); }
+
+  .q-row { position: absolute; left: 16px; width: 460px; }
+  .q-label { font-size: 13px; line-height: 17px; color: var(--text); }
+  .q-remain { position: absolute; right: 0; top: 0; font-size: 13px; line-height: 17px; font-weight: 600; }
+  .q-remain.ok { color: var(--success); }
+  .q-remain.warning { color: var(--warning); }
+  .q-remain.danger { color: var(--danger); }
+  .q-remain.none { color: var(--muted); font-weight: 400; }
+
+  .q-track {
+    position: absolute;
+    left: 0;
+    top: 22px;
+    width: 460px;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--border);
+    overflow: hidden;
+  }
+  .q-fill { height: 6px; border-radius: 3px; }
+  .q-fill.ok { background: var(--success); }
+  .q-fill.warning { background: var(--warning); }
+  .q-fill.danger { background: var(--danger); }
+
+  .q-sub {
+    position: absolute;
+    left: 0;
+    top: 34px;
+    width: 460px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--muted);
+  }
+
+  /* key card */
+  .key-label { font-size: 12px; line-height: 16px; color: var(--muted); }
+  .key-text {
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--text);
+  }
+  .key-note { font-size: 12px; line-height: 16px; color: var(--muted); }
+
+  /* footer */
+  .foot-left, .foot-right { position: absolute; top: 0; font-size: 12px; line-height: 16px; color: var(--muted); white-space: nowrap; }
+  .foot-left { left: 0; width: 340px; }
+  .foot-right { right: 0; left: auto; text-align: right; }
+  .foot-error {
+    font-size: 12px;
+    line-height: 14px;
+    color: var(--danger);
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow-wrap: anywhere;
+  }
+  .foot-cache { font-size: 12px; line-height: 14px; color: var(--muted); }
+
+  /* form */
+  .form-title {
+    position: absolute;
+    left: 248px;
+    top: 20px;
+    width: 492px;
+    height: 34px;
+    font-size: 27px;
+    line-height: 34px;
+    font-weight: 600;
+  }
+  .form-sub { position: absolute; left: 248px; top: 56px; width: 492px; font-size: 12px; line-height: 16px; color: var(--muted); }
+  .form-label { position: absolute; left: 248px; font-size: 13px; line-height: 17px; color: var(--text); }
+
+  .field {
+    position: absolute;
+    background: var(--input);
+    box-shadow: inset 0 0 0 1px var(--border);
+    border-radius: 8px;
+  }
+  .field:focus-within { box-shadow: inset 0 0 0 1px var(--accent); }
+  .field input {
+    position: absolute;
+    left: 10px;
+    top: 7px;
+    width: calc(100% - 20px);
+    height: 24px;
+    padding: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--text);
+    font-family: var(--ui);
+    font-size: 13px;
+    line-height: 24px;
+  }
+  .field input::placeholder { color: #5A6470; }
+
+  .form-help { position: absolute; left: 248px; top: 252px; width: 492px; font-size: 12px; line-height: 18px; color: var(--muted); }
+  .form-security { position: absolute; left: 248px; top: 292px; width: 492px; font-size: 12px; line-height: 18px; color: var(--muted); }
+  .form-error {
+    position: absolute;
+    left: 248px;
+    top: 328px;
+    width: 492px;
+    height: 40px;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--danger);
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+</style>
+</head>
+<body>
+
+<div class="review">
+  <div class="review-title">设计评审控制条 <span>· 不属于应用像素规范</span></div>
+  <div class="review-row">
+    <label>视图
+      <select id="viewSel">
+        <option value="dashboard">Dashboard（主界面）</option>
+        <option value="form-add">Form · 添加账户</option>
+        <option value="form-edit">Form · 编辑账户</option>
+      </select>
+    </label>
+    <label>缩放
+      <select id="scaleSel">
+        <option value="100">100%</option>
+        <option value="125">125%</option>
+        <option value="150">150%</option>
+      </select>
+    </label>
+    <label>状态
+      <select id="stateSel">
+        <option value="no-data">1 · 无数据 · 首次获取中</option>
+        <option value="normal">2 · 正常</option>
+        <option value="high">3 · 任一 ≥80% · 用量偏高</option>
+        <option value="limited">4 · 已限流 / 100%</option>
+        <option value="auth">5 · 401/403 · 保留缓存</option>
+        <option value="network">6 · 网络 / 5xx / 解析错误 · 保留缓存</option>
+        <option value="cached-refresh">7 · 缓存启动 · 刷新中</option>
+        <option value="no-accounts">8 · 无账户 · 首次运行</option>
+      </select>
+    </label>
+    <label class="chk"><input type="checkbox" id="longChk"> 长文本样本（40+ 字符 / 中文 / Emoji / 9 账户）</label>
+    <label class="chk"><input type="checkbox" id="fixtureChk"> fixture 调试模式</label>
+  </div>
+  <div class="review-hint" id="stateHint"></div>
+</div>
+
+<div class="stage-wrap" id="stageWrap">
+  <div class="scaler" id="scaler">
+    <div class="window">
+      <div class="titlebar">OpenCode Go 用量监控</div>
+      <div class="client" id="client"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var NOW = Date.UTC(2026, 10, 21, 10, 0, 0); // fixed mock "now" for deterministic pixels
+  var SCALE = 100;
+
+  var C = {
+    accent: "#2F81F7",
+    success: "#3FB950",
+    warning: "#D29922",
+    danger: "#F85149",
+    text: "#E6EDF3",
+    muted: "#8B949E"
+  };
+
+  // ----- mock fixtures (hardcoded, deterministic) -----
+
+  var RESET_ROLLING = Date.UTC(2026, 10, 21, 15, 0, 0);
+  var RESET_WEEKLY = Date.UTC(2026, 10, 23, 0, 0, 0);
+  var RESET_MONTHLY = Date.UTC(2026, 11, 1, 0, 0, 0);
+
+  function meter(status, percent, reset) {
+    return { status: status, percent: percent, resetsAt: reset };
+  }
+
+  var USAGE_DOC = {
+    rolling: meter("ok", 30, RESET_ROLLING),
+    weekly: meter("rate-limited", 100, RESET_WEEKLY),
+    monthly: meter("ok", 50, RESET_MONTHLY)
+  };
+
+  var USAGE_NORMAL = {
+    rolling: meter("ok", 30, RESET_ROLLING),
+    weekly: meter("ok", 20, RESET_WEEKLY),
+    monthly: meter("ok", 40, RESET_MONTHLY)
+  };
+
+  var USAGE_HIGH = {
+    rolling: meter("ok", 85, RESET_ROLLING),
+    weekly: meter("ok", 20, RESET_WEEKLY),
+    monthly: meter("ok", 40, RESET_MONTHLY)
+  };
+
+  var BASE_ACCOUNTS = [
+    { name: "个人账户", key: "sk-opencode-go-8f3a91c2d47e" },
+    { name: "团队账户", key: "sk-opencode-go-2b7c44aa91fe" },
+    { name: "备用账户", key: "sk-opencode-go-91d0e7c3b5aa" }
+  ];
+
+  var LONG_ACCOUNTS = [
+    { name: "Alexandria-Workspace-Production-2026-OpenCode", key: "sk-opencode-go-8f3a91c2d47e" },
+    { name: "研发团队 · 生产环境 · 主账号", key: "sk-opencode-go-2b7c44aa91fe" },
+    { name: "🚀 Rocket Team 🚀", key: "sk-opencode-go-91d0e7c3b5aa" },
+    { name: "Design Ops", key: "sk-opencode-go-0a1b2c3d4e5f" },
+    { name: "QA Sandbox", key: "sk-opencode-go-112233445566" },
+    { name: "财务共享账户", key: "sk-opencode-go-778899aabbcc" },
+    { name: "Mobile Client", key: "sk-opencode-go-ddeeff001122" },
+    { name: "Data Platform", key: "sk-opencode-go-334455667788" },
+    { name: "个人备用账户", key: "sk-opencode-go-99aabbccddee" }
+  ];
+
+  var STATES = {
+    "no-data": {
+      dot: "accent",
+      pill: { text: "获取中", kind: "accent" },
+      usage: null,
+      fetching: true,
+      stale: false,
+      error: null,
+      footerCache: "",
+      hint: "侧栏蓝点，头部 pill「获取中」，额度卡占位「—」/「获取中」，页脚「正在获取用量…」。"
+    },
+    "normal": {
+      dot: "success",
+      pill: { text: "正常", kind: "success" },
+      usage: USAGE_NORMAL,
+      fetching: false,
+      stale: false,
+      error: null,
+      footerCache: "",
+      hint: "侧栏绿点，pill「正常」，三行额度显示剩余百分比与绿条，页脚仅上次更新时间。"
+    },
+    "high": {
+      dot: "warning",
+      pill: { text: "用量偏高", kind: "warning" },
+      usage: USAGE_HIGH,
+      fetching: false,
+      stale: false,
+      error: null,
+      footerCache: "",
+      hint: "侧栏黄点，pill「用量偏高」，5 小时行剩余 15% 黄色，对应进度条黄色。"
+    },
+    "limited": {
+      dot: "danger",
+      pill: { text: "已限流", kind: "danger" },
+      usage: USAGE_DOC,
+      fetching: false,
+      stale: false,
+      error: null,
+      footerCache: "",
+      hint: "文档示例数据：weekly 100% rate-limited，行显示「已用尽」+ 满格红条，pill「已限流」。"
+    },
+    "auth": {
+      dot: "danger",
+      pill: { text: "更新失败", kind: "danger" },
+      usage: USAGE_NORMAL,
+      fetching: false,
+      stale: true,
+      error: "API Key 无效或已失效（401），请检查后重新保存。",
+      footerCache: "缓存数据 · 数据来自 opencode.ai",
+      hint: "401/403 且保留缓存：pill「更新失败」，红点，页脚红色错误 + 缓存提示，额度卡保留缓存数值；无缓存时 pill 显示「未连接」、额度为「—」。"
+    },
+    "network": {
+      dot: "danger",
+      pill: { text: "更新失败", kind: "danger" },
+      usage: USAGE_NORMAL,
+      fetching: false,
+      stale: true,
+      error: "OpenCode 服务暂时不可用（503）。",
+      footerCache: "缓存数据 · 数据来自 opencode.ai",
+      hint: "网络/5xx/解析错误且保留缓存：pill「更新失败」，页脚红色错误 + 缓存提示。"
+    },
+    "cached-refresh": {
+      dot: "accent",
+      pill: { text: "获取中", kind: "accent" },
+      usage: USAGE_NORMAL,
+      fetching: true,
+      stale: true,
+      error: null,
+      footerCache: "缓存数据 · 正在刷新…",
+      hint: "缓存启动、刷新中：蓝点，pill「获取中」，额度卡保留缓存数值，页脚「缓存数据 · 正在刷新…」。"
+    },
+    "no-accounts": {
+      dot: null,
+      pill: null,
+      usage: null,
+      fetching: false,
+      stale: false,
+      error: null,
+      footerCache: "",
+      hint: "无账户首次运行：侧栏空态「还没有账户 / 点击下方添加」，直接显示添加表单，取消按钮隐藏。"
+    }
+  };
+
+  // ----- date / text helpers -----
+
+  function pad(n) { return String(n).padStart(2, "0"); }
+
+  function fmtClock(ms) {
+    var d = new Date(ms);
+    return pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
+  }
+
+  function fmtLocal(ms) {
+    var d = new Date(ms);
+    return d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate()) +
+      " " + pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
+  }
+
+  function fmtClockSec(ms) {
+    var d = new Date(ms);
+    return pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes()) + ":" + pad(d.getUTCSeconds());
+  }
+
+  function fmtDuration(seconds) {
+    if (seconds < 60) return seconds + " 秒";
+    if (seconds < 3600) return Math.floor(seconds / 60) + " 分";
+    if (seconds < 86400) {
+      var h = Math.floor(seconds / 3600);
+      var m = Math.floor((seconds % 3600) / 60);
+      return h + " 小时" + (m ? " " + m + " 分" : "");
+    }
+    var d = Math.floor(seconds / 86400);
+    var hh = Math.floor((seconds % 86400) / 3600);
+    return d + " 天" + (hh ? " " + hh + " 小时" : "");
+  }
+
+  function fmtRelative(reset, now) {
+    if (reset <= now) return "等待重置";
+    return fmtDuration(Math.ceil((reset - now) / 1000)) + "后重置";
+  }
+
+  function daysLeft(reset, now) {
+    var diff = Math.ceil((reset - now) / 86400000);
+    return diff < 0 ? 0 : diff;
+  }
+
+  function usedPercent(m) {
+    return Math.round(m.percent * 10) / 10;
+  }
+
+  function meterSeverity(m) {
+    if (m.status === "rate-limited" || m.percent >= 100) return "danger";
+    if (m.percent >= 80) return "warning";
+    return "ok";
+  }
+
+  function barSeverity(m) {
+    return meterSeverity(m);
+  }
+
+  function remainingText(m) {
+    if (m.status === "rate-limited" || m.percent >= 100) {
+      return { text: "已用尽", cls: "danger" };
+    }
+    var rem = Math.floor(100 - m.percent);
+    var cls = m.percent >= 80 ? "warning" : "ok";
+    return { text: "剩余 " + rem + "%", cls: cls };
+  }
+
+  function subtitleRolling(m) {
+    var rel = fmtRelative(m.resetsAt, NOW);
+    if (m.percent === 0) {
+      return "5 小时额度未使用 · " + fmtClock(m.resetsAt) + " · " + rel;
+    }
+    return "已用 " + usedPercent(m) + "% · " + fmtClock(m.resetsAt) + " · " + rel;
+  }
+
+  function subtitleWeekly(m) {
+    return "已用 " + usedPercent(m) + "% · " + fmtLocal(m.resetsAt) + " · " + fmtRelative(m.resetsAt, NOW);
+  }
+
+  function subtitleMonthly(m) {
+    return "已用 " + usedPercent(m) + "% · 本期额度";
+  }
+
+  function maskKey(key) {
+    if (!key) return "—";
+    if (key.length > 12) return key.slice(0, 4) + "••••••••" + key.slice(-4);
+    return "••••••••";
+  }
+
+  // ----- DOM helpers -----
+
+  function E(tag, opts) {
+    opts = opts || {};
+    var e = document.createElement(tag);
+    if (opts.cls) e.className = opts.cls;
+    if (opts.style) e.style.cssText = opts.style;
+    if (opts.text != null) e.textContent = opts.text;
+    if (opts.attrs) {
+      for (var k in opts.attrs) {
+        if (Object.prototype.hasOwnProperty.call(opts.attrs, k)) e.setAttribute(k, opts.attrs[k]);
+      }
+    }
+    if (opts.kids) {
+      for (var i = 0; i < opts.kids.length; i++) e.appendChild(opts.kids[i]);
+    }
+    return e;
+  }
+
+  function pos(x, y, w, h) {
+    return "position:absolute;left:" + x + "px;top:" + y + "px;width:" + w + "px;height:" + h + "px;";
+  }
+
+  function absAt(x, y, w, h, cls, text) {
+    return E("div", { cls: cls, style: pos(x, y, w, h), text: text });
+  }
+
+  // ----- mutable review state -----
+
+  var stateKey = "normal";
+  var viewKey = "dashboard";
+  var scale = 100;
+  var longSample = false;
+  var fixtureMode = false;
+  var selected = 0;
+  var sidebarScroll = 0;
+  var showKey = false;
+  var copied = false;
+  var copyTimer = null;
+  var formError = "";
+  var dynamicAccounts = [];
+  var suppressedBase = false;
+
+  var client = document.getElementById("client");
+  var stageWrap = document.getElementById("stageWrap");
+  var scaler = document.getElementById("scaler");
+  var viewSel = document.getElementById("viewSel");
+  var scaleSel = document.getElementById("scaleSel");
+  var stateSel = document.getElementById("stateSel");
+  var longChk = document.getElementById("longChk");
+  var fixtureChk = document.getElementById("fixtureChk");
+  var stateHint = document.getElementById("stateHint");
+
+  function baseAccounts() {
+    return longSample ? LONG_ACCOUNTS : BASE_ACCOUNTS;
+  }
+
+  function visibleAccounts() {
+    if (stateKey === "no-accounts" && dynamicAccounts.length === 0) return [];
+    if (suppressedBase) return dynamicAccounts;
+    return dynamicAccounts.concat(baseAccounts());
+  }
+
+  function currentAccount(accounts) {
+    if (!accounts.length) return null;
+    if (selected < 0 || selected >= accounts.length) selected = 0;
+    return accounts[selected];
+  }
+
+  // ----- sidebar -----
+
+  function buildSidebar(accounts, st, formOpen) {
+    var frag = document.createDocumentFragment();
+
+    var card = E("div", { cls: "sidebar-card", style: pos(20, 20, 208, 560) });
+    frag.appendChild(card);
+
+    card.appendChild(absAt(36, 34, 160, 24, "sb-title ellipsis", "OpenCode Go"));
+    card.appendChild(absAt(36, 58, 160, 16, "sb-sub", "用量监控"));
+
+    var viewport = E("div", { cls: "sb-viewport" });
+    card.appendChild(viewport);
+
+    if (!accounts.length) {
+      var empty = E("div", { cls: "sb-empty" });
+      empty.appendChild(E("div", { text: "还没有账户" }));
+      empty.appendChild(E("div", { text: "点击下方添加" }));
+      viewport.appendChild(empty);
+    } else {
+      var list = E("div", { cls: "sb-list" });
+      list.style.transform = "translateY(-" + sidebarScroll + "px)";
+      for (var i = 0; i < accounts.length; i++) {
+        var acc = accounts[i];
+        var row = E("div", {
+          cls: "sb-row" + (i === selected ? " sel" : "") + (formOpen ? " locked" : "")
+        });
+        row.dataset.index = String(i);
+        row.appendChild(E("div", { cls: "sb-name ellipsis", text: acc.name }));
+
+        var dotCls;
+        if (i === selected) {
+          dotCls = st.dot || "gray";
+        } else {
+          dotCls = "success";
+        }
+        var dot = E("div", { cls: "dot dot-" + dotCls });
+        row.appendChild(dot);
+        list.appendChild(row);
+      }
+      viewport.appendChild(list);
+    }
+
+    var addBtn = E("button", {
+      cls: "btn sec sm",
+      style: pos(36, 524, 176, 36),
+      text: "+ 添加账户"
+    });
+    addBtn.id = "addAccount";
+    addBtn.disabled = formOpen;
+    card.appendChild(addBtn);
+
+    return frag;
+  }
+
+  // ----- dashboard -----
+
+  function buildDashboard(accounts) {
+    var st = STATES[stateKey];
+    var acc = currentAccount(accounts);
+    var frag = document.createDocumentFragment();
+    var usage = st.usage;
+
+    // header
+    frag.appendChild(absAt(248, 20, 364, 34, "account-title ellipsis", acc ? acc.name : "—"));
+
+    var pill = E("div", { cls: "pill pill-" + st.pill.kind, text: st.pill.text });
+    pill.style.left = "248px";
+    pill.style.top = "54px";
+    frag.appendChild(pill);
+
+    // header buttons (refresh right-most, edit to its left)
+    var editBtn = E("button", { cls: "btn sec sm", style: pos(628, 20, 52, 30), text: "编辑" });
+    editBtn.id = "editAccount";
+    editBtn.disabled = !acc;
+    frag.appendChild(editBtn);
+
+    var refreshBtn = E("button", { cls: "btn sec sm", style: pos(688, 20, 52, 30), text: "刷新" });
+    refreshBtn.id = "refresh";
+    refreshBtn.disabled = st.fetching || !acc || !acc.key;
+    frag.appendChild(refreshBtn);
+
+    // ----- plan card -----
+    var planCard = E("div", { cls: "card", style: pos(248, 84, 492, 100) });
+    planCard.appendChild(absAt(16, 14, 200, 16, "plan-label", "套餐剩余"));
+
+    var big = E("div", { cls: "plan-big", style: "position:absolute;left:16px;top:30px;height:40px;" });
+    var num = E("span", { cls: "num", text: usage ? String(daysLeft(usage.monthly.resetsAt, NOW)) : "—" });
+    big.appendChild(num);
+    if (usage) big.appendChild(E("span", { cls: "unit", text: "天" }));
+    planCard.appendChild(big);
+
+    planCard.appendChild(absAt(272, 16, 204, 16, "plan-end-label", "本期结束"));
+    planCard.appendChild(absAt(272, 40, 204, 17, "plan-end-value ellipsis",
+      usage ? fmtLocal(usage.monthly.resetsAt) : "等待数据"));
+    frag.appendChild(planCard);
+
+    // ----- quota card -----
+    var quotaCard = E("div", { cls: "card", style: pos(248, 196, 492, 240) });
+    quotaCard.appendChild(absAt(16, 14, 300, 20, "quota-title", "额度用量"));
+    frag.appendChild(quotaCard);
+
+    var rows = [
+      { label: "5 小时额度", m: usage ? usage.rolling : null, sub: function (m) { return subtitleRolling(m); } },
+      { label: "每周额度", m: usage ? usage.weekly : null, sub: function (m) { return subtitleWeekly(m); } },
+      { label: "月度额度", m: usage ? usage.monthly : null, sub: function (m) { return subtitleMonthly(m); } }
+    ];
+
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      var row = E("div", { cls: "q-row", style: "top:" + (42 + i * 60) + "px;" });
+      row.appendChild(E("div", { cls: "q-label", text: r.label }));
+
+      var remain;
+      var fillCls = "ok";
+      var pct = 0;
+
+      if (!r.m) {
+        remain = { text: "—", cls: "none" };
+        fillCls = "ok";
+        pct = 0;
+      } else if (r.m.status === "rate-limited" || r.m.percent >= 100) {
+        remain = { text: "已用尽", cls: "danger" };
+        fillCls = "danger";
+        pct = 100;
+      } else {
+        remain = { text: remainingText(r.m).text, cls: remainingText(r.m).cls };
+        fillCls = barSeverity(r.m);
+        pct = r.m.percent;
+      }
+
+      var remEl = E("div", { cls: "q-remain " + remain.cls, text: remain.text });
+      row.appendChild(remEl);
+
+      var track = E("div", { cls: "q-track" });
+      var fill = E("div", { cls: "q-fill " + fillCls });
+      fill.style.width = pct + "%";
+      track.appendChild(fill);
+      row.appendChild(track);
+
+      var subText = r.m ? r.sub(r.m) : "获取中";
+      row.appendChild(E("div", { cls: "q-sub ellipsis", text: subText }));
+
+      quotaCard.appendChild(row);
+    }
+
+    // ----- key card -----
+    var keyCard = E("div", { cls: "card", style: pos(248, 448, 492, 76) });
+    keyCard.appendChild(absAt(16, 12, 120, 16, "key-label", "API Key"));
+
+    var keyText = !acc || !acc.key ? "—" : (showKey ? acc.key : maskKey(acc.key));
+    keyCard.appendChild(absAt(16, 28, 324, 20, "key-text ellipsis", keyText));
+
+    var revealBtn = E("button", {
+      cls: "btn sec sm",
+      style: pos(356, 18, 56, 30),
+      text: showKey ? "隐藏" : "显示"
+    });
+    revealBtn.id = "reveal";
+    revealBtn.disabled = !acc || !acc.key;
+    keyCard.appendChild(revealBtn);
+
+    var copyBtn = E("button", {
+      cls: "btn sec sm",
+      style: pos(420, 18, 56, 30),
+      text: copied ? "已复制" : "复制"
+    });
+    copyBtn.id = "copy";
+    copyBtn.disabled = !acc || !acc.key;
+    keyCard.appendChild(copyBtn);
+
+    keyCard.appendChild(absAt(16, 52, 460, 16, "key-note ellipsis", "使用 Windows DPAPI 加密保存在本机"));
+    frag.appendChild(keyCard);
+
+    // ----- footer -----
+    var foot = E("div", { style: pos(248, 532, 492, 48) });
+
+    var leftText;
+    if (fixtureMode) {
+      leftText = "调试数据 · 未请求网络";
+    } else if (st.fetching && !usage) {
+      leftText = "正在获取用量…";
+    } else {
+      leftText = "上次更新 " + fmtClockSec(NOW);
+    }
+    foot.appendChild(absAt(0, 0, 340, 16, "foot-left", leftText));
+    var rightEl = E("div", { cls: "foot-right", text: fixtureMode ? "调试模式" : "每 60 秒自动刷新" });
+    rightEl.style.cssText = "position:absolute;right:0;top:0;font-size:12px;line-height:16px;color:var(--muted);white-space:nowrap;text-align:right;";
+    foot.appendChild(rightEl);
+
+    if (st.error) {
+      var err = E("div", {
+        cls: "foot-error",
+        style: "position:absolute;left:0;top:20px;width:492px;",
+        text: "刷新失败：" + st.error
+      });
+      foot.appendChild(err);
+      if (st.footerCache && !fixtureMode) {
+        foot.appendChild(E("div", {
+          cls: "foot-cache",
+          style: "position:absolute;left:0;top:34px;width:492px;",
+          text: st.footerCache
+        }));
+      }
+    } else if (st.footerCache && !fixtureMode) {
+      foot.appendChild(E("div", {
+        cls: "foot-cache",
+        style: "position:absolute;left:0;top:20px;width:492px;",
+        text: st.footerCache
+      }));
+    }
+
+    frag.appendChild(foot);
+
+    return frag;
+  }
+
+  // ----- form -----
+
+  function buildForm(accounts, mode) {
+    var frag = document.createDocumentFragment();
+    var editing = mode === "form-edit";
+    var acc = editing ? currentAccount(accounts) : null;
+    var firstRun = mode === "form-add" && accounts.length === 0;
+
+    frag.appendChild(absAt(248, 20, 492, 34, "form-title", editing ? "编辑账户" : "添加账户"));
+    frag.appendChild(absAt(248, 56, 492, 16, "form-sub", "输入 OpenCode Go 的账户名称和 API Key"));
+
+    frag.appendChild(absAt(248, 100, 200, 17, "form-label", "账户名称"));
+
+    var nameField = E("div", { cls: "field", style: pos(248, 120, 492, 38) });
+    var nameInput = E("input", { attrs: { type: "text", placeholder: "", maxlength: "64" } });
+    nameInput.id = "nameInput";
+    if (acc) nameInput.value = acc.name;
+    nameField.appendChild(nameInput);
+    frag.appendChild(nameField);
+
+    frag.appendChild(absAt(248, 176, 200, 17, "form-label", "API Key"));
+
+    var keyField = E("div", { cls: "field", style: pos(248, 196, 428, 38) });
+    var keyInput = E("input", { attrs: { type: "password" } });
+    keyInput.id = "keyInput";
+    if (acc) keyInput.value = acc.key;
+    keyField.appendChild(keyInput);
+    frag.appendChild(keyField);
+
+    var showFormBtn = E("button", {
+      cls: "btn sec",
+      style: pos(684, 196, 56, 38),
+      text: "显示"
+    });
+    showFormBtn.id = "showKeyForm";
+    frag.appendChild(showFormBtn);
+
+    var help = E("div", { cls: "form-help" });
+    help.appendChild(E("div", { text: "获取方式：opencode.ai/console → API Keys → 创建个人 API Key" }));
+    help.appendChild(E("div", { text: "Go / Go Plus 可用个人 Key 或服务账号 Key；Go Teams 用成员个人 Key。" }));
+    frag.appendChild(help);
+
+    var security = E("div", { cls: "form-security" });
+    security.appendChild(E("div", { text: "Key 仅用于请求用量接口，" }));
+    security.appendChild(E("div", { text: "并使用 Windows DPAPI 加密保存在本机。" }));
+    frag.appendChild(security);
+
+    frag.appendChild(absAt(248, 328, 492, 40, "form-error", formError));
+
+    var saveBtn = E("button", { cls: "btn main", style: pos(248, 392, 236, 40), text: "保存并连接" });
+    saveBtn.id = "saveBtn";
+    frag.appendChild(saveBtn);
+
+    var cancelBtn = E("button", { cls: "btn sec", style: pos(496, 392, 244, 40), text: "取消" });
+    cancelBtn.id = "cancelBtn";
+    cancelBtn.style.display = firstRun ? "none" : "flex";
+    frag.appendChild(cancelBtn);
+
+    if (editing) {
+      var delBtn = E("button", { cls: "btn danger-text", style: pos(248, 448, 100, 28), text: "删除账户" });
+      delBtn.id = "deleteBtn";
+      frag.appendChild(delBtn);
+    }
+
+    return frag;
+  }
+
+  // ----- render -----
+
+  function render() {
+    var st = STATES[stateKey];
+    var accounts = visibleAccounts();
+
+    if (stateKey === "no-accounts") {
+      viewKey = "form-add";
+    }
+    if (viewKey === "dashboard" && !accounts.length) {
+      viewKey = "form-add";
+    }
+    if (viewKey === "form-edit" && !accounts.length) {
+      viewKey = "form-add";
+    }
+
+    if (selected >= accounts.length) selected = 0;
+    if (selected < 0) selected = 0;
+
+    // clamp scroll to the exact list height
+    var listHeight = accounts.length ? accounts.length * 44 + (accounts.length - 1) * 4 : 0;
+    var maxScroll = Math.max(0, listHeight - 416);
+    if (sidebarScroll > maxScroll) sidebarScroll = maxScroll;
+    if (sidebarScroll < 0) sidebarScroll = 0;
+
+    client.innerHTML = "";
+
+    var formOpen = viewKey !== "dashboard";
+    client.appendChild(buildSidebar(accounts, st, formOpen));
+
+    if (viewKey === "dashboard") {
+      client.appendChild(buildDashboard(accounts));
+    } else {
+      client.appendChild(buildForm(accounts, viewKey));
+    }
+
+    bind();
+    syncControls();
+    applyScale();
+  }
+
+  function syncControls() {
+    stateSel.value = stateKey;
+    viewSel.value = viewKey;
+    viewSel.disabled = stateKey === "no-accounts";
+    scaleSel.value = String(scale);
+    longChk.checked = longSample;
+    fixtureChk.checked = fixtureMode;
+    stateHint.innerHTML = "<b>" + stateKey + "</b> · " + STATES[stateKey].hint;
+  }
+
+  function applyScale() {
+    var s = scale / 100;
+    scaler.style.transform = "scale(" + s + ")";
+    stageWrap.style.width = (762 * s) + "px";
+    stageWrap.style.height = (634 * s) + "px";
+  }
+
+  // ----- interactions -----
+
+  function bind() {
+    var rows = client.querySelectorAll(".sb-row");
+    for (var i = 0; i < rows.length; i++) {
+      (function (row) {
+        row.addEventListener("click", function () {
+          if (viewKey !== "dashboard") return;
+          selected = parseInt(row.dataset.index, 10) || 0;
+          showKey = false;
+          copied = false;
+          formError = "";
+          render();
+        });
+      })(rows[i]);
+    }
+
+    var viewport = client.querySelector(".sb-viewport");
+    if (viewport) {
+      viewport.addEventListener("wheel", function (ev) {
+        var accounts = visibleAccounts();
+        var listHeight = accounts.length ? accounts.length * 44 + (accounts.length - 1) * 4 : 0;
+        var maxScroll = Math.max(0, listHeight - 416);
+        if (maxScroll <= 0) return;
+        ev.preventDefault();
+        var delta = ev.deltaY;
+        if (Math.abs(delta) >= 120) {
+          sidebarScroll += (delta > 0 ? 1 : -1) * 48;
+        } else {
+          sidebarScroll += delta > 0 ? 48 : -48;
+        }
+        if (sidebarScroll < 0) sidebarScroll = 0;
+        if (sidebarScroll > maxScroll) sidebarScroll = maxScroll;
+        render();
+      }, { passive: false });
+    }
+
+    var addBtn = document.getElementById("addAccount");
+    if (addBtn) {
+      addBtn.addEventListener("click", function () {
+        if (addBtn.disabled) return;
+        viewKey = "form-add";
+        formError = "";
+        render();
+      });
+    }
+
+    var editBtn = document.getElementById("editAccount");
+    if (editBtn) {
+      editBtn.addEventListener("click", function () {
+        viewKey = "form-edit";
+        formError = "";
+        render();
+      });
+    }
+
+    var refreshBtn = document.getElementById("refresh");
+    if (refreshBtn) {
+      refreshBtn.addEventListener("click", function () {
+        if (refreshBtn.disabled) return;
+        // visual-only: no-op in the mock
+      });
+    }
+
+    var revealBtn = document.getElementById("reveal");
+    if (revealBtn) {
+      revealBtn.addEventListener("click", function () {
+        if (revealBtn.disabled) return;
+        showKey = !showKey;
+        render();
+      });
+    }
+
+    var copyBtn = document.getElementById("copy");
+    if (copyBtn) {
+      copyBtn.addEventListener("click", function () {
+        if (copyBtn.disabled) return;
+        copied = true;
+        render();
+        if (copyTimer) clearTimeout(copyTimer);
+        copyTimer = setTimeout(function () {
+          copied = false;
+          render();
+        }, 2000);
+      });
+    }
+
+    var showFormBtn = document.getElementById("showKeyForm");
+    var keyInput = document.getElementById("keyInput");
+    if (showFormBtn && keyInput) {
+      showFormBtn.addEventListener("click", function () {
+        var reveal = keyInput.type === "password";
+        keyInput.type = reveal ? "text" : "password";
+        showFormBtn.textContent = reveal ? "隐藏" : "显示";
+      });
+    }
+
+    var saveBtn = document.getElementById("saveBtn");
+    if (saveBtn) {
+      saveBtn.addEventListener("click", function () {
+        var name = document.getElementById("nameInput").value.trim();
+        var key = document.getElementById("keyInput").value.trim();
+        if (!name) {
+          formError = "请输入账户名称。";
+          render();
+          return;
+        }
+        if (!key) {
+          formError = "请输入 API Key。";
+          render();
+          return;
+        }
+        formError = "";
+        if (viewKey === "form-add") {
+          dynamicAccounts.unshift({ name: name, key: key });
+          selected = 0;
+          if (stateKey === "no-accounts") {
+            suppressedBase = true;
+            stateKey = "normal";
+          }
+          viewKey = "dashboard";
+        } else {
+          viewKey = "dashboard";
+        }
+        render();
+      });
+    }
+
+    var cancelBtn = document.getElementById("cancelBtn");
+    if (cancelBtn) {
+      cancelBtn.addEventListener("click", function () {
+        viewKey = "dashboard";
+        formError = "";
+        render();
+      });
+    }
+
+    var delBtn = document.getElementById("deleteBtn");
+    if (delBtn) {
+      delBtn.addEventListener("click", function () {
+        // destructive confirmation is native in the real app; the mock only visualises the control
+      });
+    }
+  }
+
+  // ----- controls -----
+
+  stateSel.addEventListener("change", function () {
+    stateKey = stateSel.value;
+    selected = 0;
+    sidebarScroll = 0;
+    showKey = false;
+    copied = false;
+    formError = "";
+    if (stateKey === "no-accounts") {
+      viewKey = "form-add";
+    } else {
+      viewKey = "dashboard";
+    }
+    render();
+  });
+
+  viewSel.addEventListener("change", function () {
+    if (stateKey === "no-accounts") return;
+    viewKey = viewSel.value;
+    formError = "";
+    render();
+  });
+
+  scaleSel.addEventListener("change", function () {
+    scale = parseInt(scaleSel.value, 10);
+    applyScale();
+  });
+
+  longChk.addEventListener("change", function () {
+    longSample = longChk.checked;
+    selected = 0;
+    sidebarScroll = 0;
+    showKey = false;
+    render();
+  });
+
+  fixtureChk.addEventListener("change", function () {
+    fixtureMode = fixtureChk.checked;
+    render();
+  });
+
+  // initial paint
+  render();
+})();
+</script>
+</body>
+</html>

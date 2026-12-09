@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="OpenCode Go usage gauge">
+  <title>OpenCode Go usage gauge</title>
+  <!-- Tile: 256x256, corner radius 56 (22%), border 4 (1/64 of the tile). -->
+  <rect x="0" y="0" width="256" height="256" rx="56" ry="56" fill="#21262D"/>
+  <rect x="4" y="4" width="248" height="248" rx="52" ry="52" fill="#161B22"/>
+  <!-- Track annulus: outer r=88, inner r=60, centred. -->
+  <circle cx="128" cy="128" r="88" fill="#21262D"/>
+  <circle cx="128" cy="128" r="60" fill="#161B22"/>
+  <!-- Accent sector: 65% of the circle (234 deg) clockwise from 12 o'clock.
+       Butt caps; the inner disc below punches the hole back out. -->
+  <path d="M128 128 L56.8065 179.7251 A88 88 0 1 0 128 40 Z" fill="#2F81F7"/>
+  <circle cx="128" cy="128" r="60" fill="#161B22"/>
+  <!-- Centre dot: r=20 (0.078125 of the tile). -->
+  <circle cx="128" cy="128" r="20" fill="#2F81F7"/>
+</svg>
