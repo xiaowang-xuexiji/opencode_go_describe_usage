@@ -397,7 +397,8 @@ fn table_geometry(width: f32) -> TableGeometry {
     let badge_x = (status_x - 12.0 - 40.0).max(56.0);
     let name_x = 56.0;
     let name_w = (badge_x - 8.0 - name_x).max(0.0);
-    let quota_w = ((right - 14.0 - 24.0) / 3.0).max(0.0);
+    let quota_right = days_left - 12.0;
+    let quota_w = ((quota_right - 14.0 - 24.0) / 3.0).max(0.0);
     let quota_x = [
         14.0,
         14.0 + quota_w + 12.0,
@@ -3525,8 +3526,8 @@ mod tests {
             assert!(geometry.quota_x[0] < geometry.quota_x[1]);
             assert!(geometry.quota_x[1] < geometry.quota_x[2]);
             let last_right = geometry.quota_x[2] + geometry.quota_w;
-            assert!(last_right <= geometry.days_right + 0.01);
-            assert!((last_right - geometry.days_right).abs() < 0.01);
+            assert!(last_right <= geometry.days_right - geometry.days_w);
+            assert!(geometry.days_right - geometry.days_w - last_right >= 11.99);
             for (index, x) in geometry.quota_x.iter().enumerate() {
                 assert!(*x + geometry.quota_w <= width, "quota {index} clipped");
             }
@@ -3584,6 +3585,16 @@ mod tests {
             assert!(value.bottom() < foot.top());
             assert!(foot.bottom() <= cell.bottom());
             assert!(label.left() >= cell.left() && foot.right() <= cell.right());
+        }
+    }
+
+    #[test]
+    fn overview_quota_strip_clears_days_column() {
+        for size in TEST_SIZES {
+            let geometry = table_geometry(content_geometry(size).width);
+            let last_right = geometry.quota_x[2] + geometry.quota_w;
+            assert!(last_right < geometry.days_right - geometry.days_w);
+            assert!(geometry.quota_x[0] >= 0.0);
         }
     }
 }
