@@ -1483,31 +1483,23 @@ fn overview(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
     for &(x, y, width, height) in &geometry.kpi {
         card(ui, rect(ui, x, y, width, height));
     }
-    let kpi_x = [
-        geometry.kpi[0].0,
-        geometry.kpi[1].0,
-        geometry.kpi[2].0,
-        geometry.kpi[3].0,
-    ];
-    let kpi_y = [
-        geometry.kpi[0].1,
-        geometry.kpi[1].1,
-        geometry.kpi[2].1,
-        geometry.kpi[3].1,
-    ];
-    let kpi_w = geometry.kpi[0].2;
+    let kpi_cells: [egui::Rect; 4] = std::array::from_fn(|index| {
+        let (x, y, width, height) = geometry.kpi[index];
+        rect(ui, x, y, width, height)
+    });
 
     kpi_text(
         ui,
-        rect(ui, kpi_x[0], kpi_y[0], kpi_w, OV_KPI_H),
+        kpi_cells[0],
         "监控账户健康度",
         &format!("{healthy} / {total} 可用"),
         "",
     );
-    let foot_font = FontId::proportional(CARD_TITLE_PT);
+    // 手绘脚注与 `kpi_text` 的 foot 带共用 55..69，故字号与中心 y 保持一致。
+    let foot_font = FontId::proportional(SMALL_PT);
     let ok_text = format!("● 正常 {healthy}");
-    let foot_x = kpi_x[0] + 12.0;
-    let foot_y = kpi_y[0] + 63.0;
+    let foot_x = kpi_cells[0].left() + 12.0;
+    let foot_y = kpi_cells[0].top() + 62.0;
     plain(
         ui,
         Pos2::new(foot_x, foot_y),
@@ -1522,7 +1514,7 @@ fn overview(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
         &ui.painter(),
         egui::Rect::from_min_size(
             Pos2::new(limited_x, foot_y - 7.0),
-            Vec2::new((kpi_x[0] + kpi_w - 12.0 - limited_x).max(10.0), 14.0),
+            Vec2::new((kpi_cells[0].right() - 12.0 - limited_x).max(10.0), 14.0),
         ),
         Align2::LEFT_CENTER,
         &format!("● 已限流 {limited}"),
@@ -1541,7 +1533,7 @@ fn overview(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
     };
     kpi_text(
         ui,
-        rect(ui, kpi_x[1], kpi_y[0], kpi_w, OV_KPI_H),
+        kpi_cells[1],
         "当前优先推荐",
         &best_value,
         &best_foot,
@@ -1556,7 +1548,7 @@ fn overview(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
     };
     kpi_text(
         ui,
-        rect(ui, kpi_x[0], kpi_y[1], kpi_w, OV_KPI_H),
+        kpi_cells[2],
         "可用池平均余量",
         &avg_value,
         &avg_foot,
@@ -1576,7 +1568,7 @@ fn overview(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
     };
     kpi_text(
         ui,
-        rect(ui, kpi_x[1], kpi_y[1], kpi_w, OV_KPI_H),
+        kpi_cells[3],
         "最近周期重置",
         &reset_value,
         &reset_foot,
@@ -1838,36 +1830,50 @@ fn overview(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
     status_bar(app, ui, action);
 }
 
-fn kpi_text(ui: &Ui, cell: egui::Rect, label: &str, value: &str, foot: &str) {
+/// KPI 卡片内三段文本带：label / value / foot，互不相交。
+fn kpi_text_bands(cell: egui::Rect) -> [egui::Rect; 3] {
     let width = (cell.width() - 24.0).max(0.0);
-    plain(
+    [
+        egui::Rect::from_min_size(
+            Pos2::new(cell.left() + 12.0, cell.top() + 7.0),
+            Vec2::new(width, 16.0),
+        ),
+        egui::Rect::from_min_size(
+            Pos2::new(cell.left() + 12.0, cell.top() + 25.0),
+            Vec2::new(width, 28.0),
+        ),
+        egui::Rect::from_min_size(
+            Pos2::new(cell.left() + 12.0, cell.top() + 55.0),
+            Vec2::new(width, 14.0),
+        ),
+    ]
+}
+
+fn kpi_text(ui: &Ui, cell: egui::Rect, label: &str, value: &str, foot: &str) {
+    let [label_band, value_band, foot_band] = kpi_text_bands(cell);
+    trunc(
         ui,
-        Pos2::new(cell.left() + 12.0, cell.top() + 17.0),
+        label_band,
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(CARD_TITLE_PT),
         MUTED,
     );
+    // 22pt：字形高度约 26，居中于 25..53 后落 26..52，与 label/foot 至少留 2pt。
     trunc(
         ui,
-        egui::Rect::from_min_size(
-            Pos2::new(cell.left() + 12.0, cell.top() + 26.0),
-            Vec2::new(width, 26.0),
-        ),
+        value_band,
         Align2::LEFT_CENTER,
         value,
-        FontId::proportional(CONTENT_TITLE_PT),
+        FontId::proportional(22.0),
         TEXT,
     );
     trunc(
         ui,
-        egui::Rect::from_min_size(
-            Pos2::new(cell.left() + 12.0, cell.top() + 56.0),
-            Vec2::new(width, 14.0),
-        ),
+        foot_band,
         Align2::LEFT_CENTER,
         foot,
-        FontId::proportional(CARD_TITLE_PT),
+        FontId::proportional(SMALL_PT),
         MUTED,
     );
 }
@@ -2144,9 +2150,9 @@ fn table_view(
             egui::Rect::from_min_size(
                 Pos2::new(
                     row.left() + geometry.days_right - geometry.days_w,
-                    row.top() + 8.0,
+                    row.top() + 6.0,
                 ),
-                Vec2::new(geometry.days_w, 18.0),
+                Vec2::new(geometry.days_w, 20.0),
             ),
             Align2::RIGHT_CENTER,
             &days_text,
@@ -2158,13 +2164,13 @@ fn table_view(
             egui::Rect::from_min_size(
                 Pos2::new(
                     row.left() + geometry.days_right - geometry.days_w,
-                    row.top() + 26.0,
+                    row.top() + 28.0,
                 ),
                 Vec2::new(geometry.days_w, 14.0),
             ),
             Align2::RIGHT_CENTER,
             "周期剩余",
-            FontId::proportional(CARD_TITLE_PT),
+            FontId::proportional(SMALL_PT),
             MUTED,
         );
 
@@ -3551,6 +3557,33 @@ mod tests {
             assert!(geometry.cancel.2 > 0.0);
             assert_eq!(geometry.cancel.0 + geometry.cancel.2, content.right());
             assert!(content.left + geometry.save_w < geometry.cancel.0);
+        }
+    }
+
+    #[test]
+    fn overview_kpi_cells_stack_two_rows() {
+        let geometry = overview_geometry(Vec2::new(762.0, 632.0));
+        assert_eq!(geometry.kpi[0].1, geometry.kpi[1].1);
+        assert_eq!(geometry.kpi[2].1, geometry.kpi[3].1);
+        assert!(geometry.kpi[2].1 >= geometry.kpi[0].1 + OV_KPI_H + OV_KPI_GAP_Y);
+        for cell in geometry.kpi {
+            assert!(cell.2 > 0.0 && cell.3 > 0.0);
+            assert!(cell.0 + cell.2 <= geometry.content.right() + 0.01);
+        }
+        assert!(geometry.kpi[2].1 + OV_KPI_H < geometry.toolbar_y);
+    }
+
+    #[test]
+    fn kpi_text_bands_are_disjoint() {
+        for size in TEST_SIZES {
+            let width = (content_geometry(size).width - OV_KPI_GAP_X) / 2.0;
+            let cell =
+                egui::Rect::from_min_size(Pos2::new(248.0, 88.0), Vec2::new(width, OV_KPI_H));
+            let [label, value, foot] = kpi_text_bands(cell);
+            assert!(label.bottom() < value.top());
+            assert!(value.bottom() < foot.top());
+            assert!(foot.bottom() <= cell.bottom());
+            assert!(label.left() >= cell.left() && foot.right() <= cell.right());
         }
     }
 }
