@@ -7,21 +7,18 @@ use chrono::{DateTime, Local, Utc};
 use eframe::egui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 
 use crate::config::{self, AccountConfig, Config};
 use crate::crypto;
 use crate::http::{self, FetchError, FetchSuccess};
-use crate::usage::Usage;
+use crate::tray::{TrayIntent, TrayState};
 use crate::ui;
+use crate::usage::Usage;
 
 pub const APP_TITLE: &str = "OpenCode Go 用量监控";
 pub const LOGICAL_WIDTH: f32 = 760.0;
 pub const LOGICAL_HEIGHT: f32 = 600.0;
-pub const POPUP_TITLE: &str = "OpenCode Go 总览";
-pub const POPUP_WIDTH: i32 = 420;
-pub const POPUP_HEIGHT: i32 = 560;
-pub const POPUP_MIN_WIDTH: i32 = 360;
-pub const POPUP_MIN_HEIGHT: i32 = 420;
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 const COPY_FEEDBACK: Duration = Duration::from_secs(2);
@@ -124,12 +121,19 @@ pub struct App {
     pub overview_search: String,
     /// 是否是从总览进入的 Dashboard（显示「返回总览」）；仅内存状态。
     pub overview_back: bool,
-    /// 悬浮总览窗口是否打开；与配置同步。
-    pub popup_open: bool,
-    /// 悬浮总览最近一帧的外框位置（逻辑点），关闭或退出时写回配置。
-    pub popup_outer: Option<(i32, i32)>,
-    /// 悬浮总览最近一帧的内框尺寸（逻辑点）。
-    pub popup_size: Option<(i32, i32)>,
+    /// 主窗口 HWND；灵动岛按主窗口所在显示器的工作区定位。
+    pub root_hwnd: Option<isize>,
+    pub island: crate::island::IslandState,
+    /// 当前是否已收进托盘（主窗口与灵动岛都不可见）。
+    pub hidden_to_tray: bool,
+    /// 隐藏命令是否已真正生效（`IsWindowVisible` 观察到 false）；
+    /// 生效之前不能把「窗口仍可见」当成外部恢复。
+    hide_confirmed: bool,
+    /// 托盘宿主窗口是否创建成功；失败时 × 始终直接退出。
+    pub tray_available: bool,
+    /// 托盘「退出」触发的关闭请求不再拦截。
+    quitting: bool,
+    tray: TrayState,
     pub startup_warning: Option<String>,
     /// 仅 debug 构建可置 true；release 始终 false。
     pub fixture_mode: bool,
@@ -212,9 +216,9 @@ impl App {
         }
 
         let (tx, rx) = mpsc::channel();
-        let popup_open = config.popup_open;
-        let popup_outer = config.popup_x.zip(config.popup_y);
-        let popup_size = config.popup_w.zip(config.popup_h);
+        crate::tray::install_context(ctx.clone());
+        let mut tray = TrayState::default();
+        let tray_available = tray.ensure_created();
         Self {
             config,
             accounts,
@@ -236,9 +240,13 @@ impl App {
             overview_layout: OverviewLayout::Table,
             overview_search: String::new(),
             overview_back: false,
-            popup_open,
-            popup_outer,
-            popup_size,
+            root_hwnd: None,
+            island: crate::island::IslandState::default(),
+            hidden_to_tray: false,
+            hide_confirmed: false,
+            tray_available,
+            quitting: false,
+            tray,
             startup_warning,
             fixture_mode: false,
             next_refresh: Instant::now() + REFRESH_INTERVAL,
@@ -511,6 +519,15 @@ impl App {
                 self.ctx.request_repaint_after(until - now);
             }
         }
+        // 灵动岛是 immediate viewport：悬停检测与收起计时只在父窗口重绘时运行，
+        // 因此空闲节奏必须短于 140ms 悬停阈值才能及时响应，刷新中再提高到 10fps 供图标旋转。
+        if self.config.island_enabled {
+            self.ctx.request_repaint_after(if self.fetching_cycle {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_millis(200)
+            });
+        }
     }
 
     // ---- 账户与视图 ----------------------------------------------------
@@ -546,45 +563,176 @@ impl App {
         self.copied_until = None;
     }
 
-    /// 悬浮总览的内框尺寸：保存值夹在最小尺寸与合理上限之间。
-    pub fn popup_inner_size(&self) -> (f32, f32) {
-        let width = self
-            .config
-            .popup_w
-            .unwrap_or(POPUP_WIDTH)
-            .clamp(POPUP_MIN_WIDTH, 3840);
-        let height = self
-            .config
-            .popup_h
-            .unwrap_or(POPUP_HEIGHT)
-            .clamp(POPUP_MIN_HEIGHT, 2160);
-        (width as f32, height as f32)
-    }
-
-    /// 侧栏「悬浮总览」开关：翻转后立即持久化，重启仍保持状态。
-    pub fn toggle_popup(&mut self) {
-        self.popup_open = !self.popup_open;
-        self.persist_popup_state();
+    /// 侧栏与灵动岛设置页共用的开关：关闭时立刻重置灵动岛内部状态。
+    pub fn set_island_enabled(&mut self, enabled: bool) {
+        if self.config.island_enabled == enabled {
+            return;
+        }
+        self.config.island_enabled = enabled;
+        if !enabled {
+            self.island.reset();
+        }
+        let _ = config::save(&self.config);
         self.ctx.request_repaint();
     }
 
-    /// 用户点击悬浮窗标题栏关闭：下一帧不再 show viewport。
-    pub fn note_popup_closed(&mut self) {
-        self.popup_open = false;
-        self.persist_popup_state();
+    pub fn set_island_anchor(&mut self, anchor: config::IslandAnchor) {
+        if self.config.island_anchor == anchor {
+            return;
+        }
+        self.config.island_anchor = anchor;
+        let _ = config::save(&self.config);
+        self.ctx.request_repaint();
     }
 
-    fn persist_popup_state(&mut self) {
-        self.config.popup_open = self.popup_open;
-        if let Some((x, y)) = self.popup_outer {
-            self.config.popup_x = Some(x);
-            self.config.popup_y = Some(y);
+    pub fn set_island_auto_collapse(&mut self, enabled: bool) {
+        if self.config.island_auto_collapse == enabled {
+            return;
         }
-        if let Some((w, h)) = self.popup_size {
-            self.config.popup_w = Some(w);
-            self.config.popup_h = Some(h);
-        }
+        self.config.island_auto_collapse = enabled;
         let _ = config::save(&self.config);
+        self.ctx.request_repaint();
+    }
+
+    pub fn set_close_action(&mut self, action: config::CloseAction) {
+        if self.config.close_action == action {
+            return;
+        }
+        self.config.close_action = action;
+        let _ = config::save(&self.config);
+        self.ctx.request_repaint();
+    }
+
+    // ---- 关闭与托盘 ----------------------------------------------------
+
+    /// 托盘点击/菜单动作；隐藏期间也要排空，否则无法恢复窗口。
+    fn handle_tray_events(&mut self) {
+        while let Some(intent) = self.tray.take_intent() {
+            match intent {
+                TrayIntent::Show => self.restore_from_tray(),
+                TrayIntent::Quit => self.quit_from_tray(),
+            }
+        }
+    }
+
+    /// 拦截右上角 ×：设置为托盘时取消关闭并隐藏窗口，否则放行。
+    fn handle_close_request(&mut self) {
+        if !self.ctx.input(|input| input.viewport().close_requested()) {
+            return;
+        }
+        let to_tray = self.config.close_action == config::CloseAction::Tray
+            && !self.quitting
+            && self.tray_available;
+        if !to_tray {
+            self.tray.shutdown();
+            return;
+        }
+        self.ctx
+            .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::CancelClose);
+        if self.hidden_to_tray {
+            return;
+        }
+        self.persist_window_position();
+        // 托盘图标没加上就不能隐藏：否则窗口消失且没有恢复入口。
+        if !self.tray.show() {
+            self.hidden_to_tray = false;
+            return;
+        }
+        self.hidden_to_tray = true;
+        self.hide_confirmed = false;
+        // 灵动岛窗口在下一帧被销毁；重置后恢复时按当前停靠位置重新创建。
+        self.island.reset();
+        self.ctx.send_viewport_cmd_to(
+            egui::ViewportId::ROOT,
+            egui::ViewportCommand::Visible(false),
+        );
+        self.ctx.send_viewport_cmd_to(
+            crate::island::viewport_id(),
+            egui::ViewportCommand::Visible(false),
+        );
+        self.ctx.request_repaint();
+    }
+
+    /// 从托盘恢复主窗口与灵动岛；图标只应在隐藏期间存在。
+    fn restore_from_tray(&mut self) {
+        if !self.hidden_to_tray {
+            return;
+        }
+        self.hidden_to_tray = false;
+        self.hide_confirmed = false;
+        self.tray.hide();
+        self.island.reset();
+        self.ctx
+            .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+        self.ctx.send_viewport_cmd_to(
+            egui::ViewportId::ROOT,
+            egui::ViewportCommand::Minimized(false),
+        );
+        self.ctx
+            .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        self.ctx.send_viewport_cmd_to(
+            crate::island::viewport_id(),
+            egui::ViewportCommand::Visible(true),
+        );
+        self.ctx.request_repaint();
+    }
+
+    fn quit_from_tray(&mut self) {
+        self.quitting = true;
+        self.tray.shutdown();
+        self.ctx
+            .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+        self.ctx.request_repaint();
+    }
+
+    /// 第二个实例通过 `ShowWindow(SW_RESTORE)` 唤醒隐藏窗口时，同步恢复状态。
+    fn restore_if_externally_shown(&mut self) {
+        if !self.hidden_to_tray {
+            return;
+        }
+        let Some(hwnd) = self.root_hwnd else {
+            return;
+        };
+        let hwnd = HWND(hwnd as *mut std::ffi::c_void);
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            // 隐藏命令已经生效，之后再次可见就一定是外部唤醒。
+            self.hide_confirmed = true;
+            return;
+        }
+        if !self.hide_confirmed {
+            // 隐藏命令尚未在视口层生效，这一帧的可见状态不能当外部恢复。
+            return;
+        }
+        self.hidden_to_tray = false;
+        self.hide_confirmed = false;
+        self.tray.hide();
+        self.island.reset();
+        self.ctx
+            .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+        self.ctx.send_viewport_cmd_to(
+            crate::island::viewport_id(),
+            egui::ViewportCommand::Visible(true),
+        );
+        self.ctx.request_repaint();
+    }
+
+    /// 灵动岛需要用户回到主窗口时调用：恢复、置前并聚焦。
+    pub fn focus_main_window(&self) {
+        self.ctx
+            .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+        self.ctx.send_viewport_cmd_to(
+            egui::ViewportId::ROOT,
+            egui::ViewportCommand::Minimized(false),
+        );
+        self.ctx
+            .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+    }
+
+    /// 从灵动岛打开某个账户：切换主窗口视图、收起胶囊并置前主窗口。
+    pub fn open_from_island(&mut self, id: u64) {
+        self.open_account(id);
+        self.island.collapse();
+        self.focus_main_window();
     }
 
     /// 下一次自动刷新剩余秒数，供状态栏倒计时。
@@ -624,7 +772,9 @@ impl App {
             FormMode::Add => None,
             FormMode::Edit(id) => self.accounts.iter().find(|account| account.id == id),
         };
-        self.form_name = account.map(|account| account.name.clone()).unwrap_or_default();
+        self.form_name = account
+            .map(|account| account.name.clone())
+            .unwrap_or_default();
         self.form_key = account
             .and_then(|account| account.key.clone())
             .unwrap_or_default();
@@ -681,9 +831,11 @@ impl App {
             FormMode::Edit(id) => Some(id),
             FormMode::Add => None,
         };
-        if self.accounts.iter().any(|account| {
-            Some(account.id) != editing && account.name.to_lowercase() == lowered
-        }) {
+        if self
+            .accounts
+            .iter()
+            .any(|account| Some(account.id) != editing && account.name.to_lowercase() == lowered)
+        {
             return Err("该账户名称已存在。".to_string());
         }
         if key.is_empty() {
@@ -741,20 +893,12 @@ impl App {
     }
 
     fn commit_edit(&mut self, id: u64, name: String, key: String, encrypted: String) {
-        let Some(index) = self
-            .accounts
-            .iter()
-            .position(|account| account.id == id)
-        else {
+        let Some(index) = self.accounts.iter().position(|account| account.id == id) else {
             return;
         };
 
         let mut candidate = self.config.clone();
-        if let Some(saved) = candidate
-            .accounts
-            .iter_mut()
-            .find(|saved| saved.id == id)
-        {
+        if let Some(saved) = candidate.accounts.iter_mut().find(|saved| saved.id == id) {
             saved.name = name.clone();
             saved.api_key_enc = encrypted.clone();
             saved.last_usage = None;
@@ -791,11 +935,7 @@ impl App {
         let FormMode::Edit(id) = self.form_mode else {
             return;
         };
-        let Some(index) = self
-            .accounts
-            .iter()
-            .position(|account| account.id == id)
-        else {
+        let Some(index) = self.accounts.iter().position(|account| account.id == id) else {
             return;
         };
 
@@ -850,19 +990,21 @@ impl App {
     }
 
     fn apply_dark_title_bar(&mut self, frame: &eframe::Frame) {
-        if self.dark_title_bar {
-            return;
-        }
         let Ok(handle) = frame.window_handle() else {
             return;
         };
         if let RawWindowHandle::Win32(window) = handle.as_raw() {
-            crate::apply_dark_title_bar(HWND(window.hwnd.get() as *mut std::ffi::c_void));
-            self.dark_title_bar = true;
+            let hwnd = HWND(window.hwnd.get() as *mut std::ffi::c_void);
+            self.root_hwnd = Some(hwnd.0 as isize);
+            if !self.dark_title_bar {
+                crate::apply_dark_title_bar(hwnd);
+                self.dark_title_bar = true;
+            }
         }
     }
 
     fn observe_window(&mut self) {
+        self.restore_if_externally_shown();
         let (outer, inner, minimized) = self.ctx.input(|input| {
             let viewport = input.viewport();
             (viewport.outer_rect, viewport.inner_rect, viewport.minimized)
@@ -871,17 +1013,13 @@ impl App {
             return;
         }
         if let Some(rect) = outer {
-            self.last_window_position = Some((
-                rect.min.x.round() as i32,
-                rect.min.y.round() as i32,
-            ));
+            self.last_window_position =
+                Some((rect.min.x.round() as i32, rect.min.y.round() as i32));
         }
         if let Some(rect) = inner {
             if rect.width() > 0.0 && rect.height() > 0.0 {
-                self.last_window_size = Some((
-                    rect.width().round() as i32,
-                    rect.height().round() as i32,
-                ));
+                self.last_window_size =
+                    Some((rect.width().round() as i32, rect.height().round() as i32));
             }
         }
     }
@@ -895,43 +1033,53 @@ impl App {
             self.config.window_w = Some(w.max(LOGICAL_WIDTH as i32));
             self.config.window_h = Some(h.max(LOGICAL_HEIGHT as i32));
         }
-        self.config.popup_open = self.popup_open;
-        if let Some((x, y)) = self.popup_outer {
-            self.config.popup_x = Some(x);
-            self.config.popup_y = Some(y);
-        }
-        if let Some((w, h)) = self.popup_size {
-            self.config.popup_w = Some(w);
-            self.config.popup_h = Some(h);
-        }
         let _ = config::save(&self.config);
     }
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.apply_dark_title_bar(frame);
-        self.observe_window();
-        self.tick();
-        ui::show(self, ui);
-
-        if self.popup_open {
-            // 立即视口会借用 App；先克隆 Context，避免与主界面绘制冲突。
-            let ctx = self.ctx.clone();
-            let popup = ui::popup(self, &ctx);
-            self.popup_outer = popup.outer.or(self.popup_outer);
-            self.popup_size = popup.size.or(self.popup_size);
-            if popup.closed {
-                self.note_popup_closed();
+    /// 窗口隐藏或最小化时 eframe 只调用这里：排空托盘动作、处理关闭请求。
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.handle_tray_events();
+        // 最小化且无子视口时 eframe 只跑 logic，关闭请求也必须在这里被拦下。
+        self.handle_close_request();
+        if self.hidden_to_tray {
+            self.restore_if_externally_shown();
+        }
+        if self.hidden_to_tray {
+            // 图标可能在 NIM_ADD 瞬时失败或 explorer 重启后消失，隐藏期间自愈。
+            if !self.tray.visible() {
+                self.tray.show();
             }
+            ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
 
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.apply_dark_title_bar(frame);
+        self.observe_window();
+        self.handle_close_request();
+        if self.hidden_to_tray {
+            return;
+        }
+        self.tick();
+        ui::show(self, ui);
+
+        if self.config.island_enabled {
+            // 立即视口会借用 App；先克隆 Context，避免与主界面绘制冲突。
+            let ctx = self.ctx.clone();
+            crate::island::show(self, &ctx);
+        }
+    }
+
+    /// 主窗口未开 transparent，DWM 忽略其 alpha，`ui::show` 每帧铺 `BG`；
+    /// 子视口（灵动岛）因此从第一帧起就是透明清屏。
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        ui::BG.to_normalized_gamma_f32()
+        [0.0, 0.0, 0.0, 0.0]
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.persist_window_position();
+        self.tray.shutdown();
     }
 }

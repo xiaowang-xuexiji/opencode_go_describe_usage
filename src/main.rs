@@ -4,6 +4,8 @@ mod app;
 mod config;
 mod crypto;
 mod http;
+mod island;
+mod tray;
 mod ui;
 mod usage;
 
@@ -12,9 +14,7 @@ use std::mem::size_of;
 
 use eframe::egui::{Pos2, ViewportBuilder};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{
-    GetLastError, COLORREF, ERROR_ALREADY_EXISTS, HWND, RECT,
-};
+use windows::Win32::Foundation::{GetLastError, COLORREF, ERROR_ALREADY_EXISTS, HWND, RECT};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
     DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -124,8 +124,7 @@ fn initial_position(config: &config::Config) -> Option<Pos2> {
     visible_position(x, y, width, height)
 }
 
-/// 校验保存的位置是否仍与某显示器工作区相交至少 80x40；
-/// 主窗口与悬浮总览共用。返回值是逻辑点坐标。
+/// 校验保存的位置是否仍与某显示器工作区相交至少 80x40；主窗口使用。返回值是逻辑点坐标。
 pub fn visible_position(x: i32, y: i32, width: f32, height: f32) -> Option<Pos2> {
     let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
     let candidate = RECT {

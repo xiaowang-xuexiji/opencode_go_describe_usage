@@ -27,16 +27,66 @@ pub struct Config {
     pub window_w: Option<i32>,
     #[serde(default)]
     pub window_h: Option<i32>,
-    #[serde(default)]
-    pub popup_open: bool,
-    #[serde(default)]
-    pub popup_x: Option<i32>,
-    #[serde(default)]
-    pub popup_y: Option<i32>,
-    #[serde(default)]
-    pub popup_w: Option<i32>,
-    #[serde(default)]
-    pub popup_h: Option<i32>,
+    #[serde(default = "default_island_enabled")]
+    pub island_enabled: bool,
+    #[serde(default, deserialize_with = "deserialize_island_anchor_lenient")]
+    pub island_anchor: IslandAnchor,
+    #[serde(default = "default_island_auto_collapse")]
+    pub island_auto_collapse: bool,
+    /// 点击主窗口右上角 × 时的行为；旧配置缺失时按退出处理。
+    #[serde(default, deserialize_with = "deserialize_close_action_lenient")]
+    pub close_action: CloseAction,
+}
+
+/// 主窗口关闭按钮的行为。
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloseAction {
+    /// 直接退出程序。
+    #[default]
+    Exit,
+    /// 隐藏窗口并收进系统托盘。
+    Tray,
+}
+
+impl CloseAction {
+    pub const ALL: [Self; 2] = [Self::Exit, Self::Tray];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Exit => "退出程序",
+            Self::Tray => "最小化到托盘",
+        }
+    }
+}
+
+/// 灵动岛停靠位置；与 `panel` 布局共同决定面板朝向。
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum IslandAnchor {
+    #[default]
+    Top,
+    Left,
+    Right,
+    Bottom,
+}
+
+impl IslandAnchor {
+    pub const ALL: [Self; 4] = [Self::Top, Self::Left, Self::Right, Self::Bottom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Top => "顶部",
+            Self::Left => "左侧",
+            Self::Right => "右侧",
+            Self::Bottom => "底部",
+        }
+    }
+
+    /// 左右停靠时面板走纵向布局。
+    pub fn is_side(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -61,13 +111,21 @@ impl Default for Config {
             window_y: None,
             window_w: None,
             window_h: None,
-            popup_open: false,
-            popup_x: None,
-            popup_y: None,
-            popup_w: None,
-            popup_h: None,
+            island_enabled: true,
+            island_anchor: IslandAnchor::Top,
+            island_auto_collapse: true,
+            close_action: CloseAction::Exit,
         }
     }
+}
+
+/// 旧配置没有该字段时灵动岛默认开启。
+fn default_island_enabled() -> bool {
+    true
+}
+
+fn default_island_auto_collapse() -> bool {
+    true
 }
 
 /// 缓存字段损坏时退化为 None，避免整个配置（含所有 Key）被判为损坏。
@@ -85,6 +143,24 @@ where
 {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
     Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+}
+
+/// 枚举字段遇到未知取值时退回默认值，避免整份配置（含所有 Key）被判为损坏。
+fn deserialize_close_action_lenient<'de, D>(deserializer: D) -> Result<CloseAction, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// 同 [`deserialize_close_action_lenient`]：未知停靠位置退回 `Top`。
+fn deserialize_island_anchor_lenient<'de, D>(deserializer: D) -> Result<IslandAnchor, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 /// `%APPDATA%\OpenCodeGoMonitor\config.json`，缺失 APPDATA 时回退到
@@ -297,11 +373,10 @@ mod tests {
             window_y: Some(-40),
             window_w: Some(1200),
             window_h: Some(800),
-            popup_open: true,
-            popup_x: Some(900),
-            popup_y: Some(120),
-            popup_w: Some(420),
-            popup_h: Some(560),
+            island_enabled: false,
+            island_anchor: IslandAnchor::Right,
+            island_auto_collapse: false,
+            close_action: CloseAction::Tray,
         };
 
         save_to(&path, &config).unwrap();
@@ -322,7 +397,12 @@ mod tests {
               "selected_account": 7,
               "accounts": [],
               "window_x": 10,
-              "window_y": 20
+              "window_y": 20,
+              "popup_open": true,
+              "popup_x": 900,
+              "popup_y": 120,
+              "popup_w": 420,
+              "popup_h": 560
             }"#,
         )
         .unwrap();
@@ -333,36 +413,66 @@ mod tests {
         assert_eq!(loaded.window_y, Some(20));
         assert_eq!(loaded.window_w, None);
         assert_eq!(loaded.window_h, None);
-        assert!(!loaded.popup_open);
-        assert_eq!(loaded.popup_x, None);
-        assert_eq!(loaded.popup_y, None);
-        assert_eq!(loaded.popup_w, None);
-        assert_eq!(loaded.popup_h, None);
+        assert!(loaded.island_enabled);
+        assert_eq!(loaded.island_anchor, IslandAnchor::Top);
+        assert!(loaded.island_auto_collapse);
+        assert_eq!(loaded.close_action, CloseAction::Exit);
     }
 
     #[test]
-    fn popup_state_round_trips() {
-        let dir = TempDir::new("popup");
+    fn island_config_round_trips() {
+        let dir = TempDir::new("island");
         let path = dir.file("config.json");
 
         let config = Config {
-            popup_open: true,
-            popup_x: Some(1280),
-            popup_y: Some(64),
-            popup_w: Some(480),
-            popup_h: Some(640),
+            island_enabled: false,
+            island_anchor: IslandAnchor::Bottom,
+            island_auto_collapse: false,
             ..Config::default()
         };
         save_to(&path, &config).unwrap();
 
         let (loaded, warning) = load_from(&path);
         assert!(warning.is_none());
-        assert!(loaded.popup_open);
-        assert_eq!(loaded.popup_x, Some(1280));
-        assert_eq!(loaded.popup_y, Some(64));
-        assert_eq!(loaded.popup_w, Some(480));
-        assert_eq!(loaded.popup_h, Some(640));
+        assert!(!loaded.island_enabled);
+        assert_eq!(loaded.island_anchor, IslandAnchor::Bottom);
+        assert!(!loaded.island_auto_collapse);
         assert_eq!(loaded, config);
+    }
+
+    #[test]
+    fn island_anchor_serializes_lowercase() {
+        for anchor in IslandAnchor::ALL {
+            let expected = match anchor {
+                IslandAnchor::Top => "top",
+                IslandAnchor::Left => "left",
+                IslandAnchor::Right => "right",
+                IslandAnchor::Bottom => "bottom",
+            };
+            assert_eq!(
+                serde_json::to_value(anchor).unwrap(),
+                serde_json::json!(expected)
+            );
+            let decoded: IslandAnchor =
+                serde_json::from_value(serde_json::json!(expected)).unwrap();
+            assert_eq!(decoded, anchor);
+        }
+    }
+
+    #[test]
+    fn close_action_serializes_lowercase() {
+        for action in CloseAction::ALL {
+            let expected = match action {
+                CloseAction::Exit => "exit",
+                CloseAction::Tray => "tray",
+            };
+            assert_eq!(
+                serde_json::to_value(action).unwrap(),
+                serde_json::json!(expected)
+            );
+            let decoded: CloseAction = serde_json::from_value(serde_json::json!(expected)).unwrap();
+            assert_eq!(decoded, action);
+        }
     }
 
     #[test]
@@ -379,11 +489,10 @@ mod tests {
             window_y: None,
             window_w: None,
             window_h: None,
-            popup_open: false,
-            popup_x: None,
-            popup_y: None,
-            popup_w: None,
-            popup_h: None,
+            island_enabled: true,
+            island_anchor: IslandAnchor::Left,
+            island_auto_collapse: true,
+            close_action: CloseAction::Exit,
         };
         save_to(&path, &config).unwrap();
 
@@ -399,6 +508,30 @@ mod tests {
         assert!(loaded.accounts[0].last_usage.is_none());
         assert!(loaded.accounts[0].last_updated.is_none());
         assert_eq!(loaded.accounts[1], account(7, "Backup"));
+    }
+
+    #[test]
+    fn unknown_enum_values_fall_back_without_resetting_config() {
+        let dir = TempDir::new("enum-lenient");
+        let path = dir.file("config.json");
+        let config = Config {
+            version: 1,
+            install_id: "0123456789abcdef0123456789abcdef".to_string(),
+            selected_account: Some(42),
+            accounts: vec![account(42, "主账户")],
+            ..Config::default()
+        };
+        let mut value = serde_json::to_value(&config).unwrap();
+        value["close_action"] = serde_json::json!("minimize");
+        value["island_anchor"] = serde_json::json!("middle");
+        fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+
+        let (loaded, warning) = load_from(&path);
+        assert!(warning.is_none(), "unexpected warning: {warning:?}");
+        assert_eq!(loaded.close_action, CloseAction::Exit);
+        assert_eq!(loaded.island_anchor, IslandAnchor::Top);
+        assert_eq!(loaded.accounts, vec![account(42, "主账户")]);
+        assert!(path.exists(), "corrupt backup must not replace the config");
     }
 
     #[test]

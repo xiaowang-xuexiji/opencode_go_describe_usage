@@ -8,9 +8,9 @@ use eframe::egui::{
 
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 
-use crate::app::{
-    Account, App, FormMode, OverviewFilter, OverviewLayout, OverviewSort, View,
-};
+use crate::app::{Account, App, FormMode, OverviewFilter, OverviewLayout, OverviewSort, View};
+use crate::config::{CloseAction, IslandAnchor};
+use crate::island::widgets::{paint_icon, IslandIcon};
 use crate::usage::{self, Meter, Severity};
 
 pub const BG: Color32 = Color32::from_rgb(0x0D, 0x11, 0x17);
@@ -104,7 +104,9 @@ enum Action {
     ToggleShowKeyForm,
     OpenAccount(u64),
     ShowOverview,
-    TogglePopup,
+    ToggleIsland,
+    SetIslandAnchor(IslandAnchor),
+    SetCloseAction(CloseAction),
     AskDelete,
     ConfirmDelete,
     CloseDelete,
@@ -168,7 +170,9 @@ fn apply(app: &mut App, action: Option<Action>) {
         Some(Action::ToggleShowKeyForm) => app.show_key_form = !app.show_key_form,
         Some(Action::OpenAccount(id)) => app.open_account(id),
         Some(Action::ShowOverview) => app.open_overview(),
-        Some(Action::TogglePopup) => app.toggle_popup(),
+        Some(Action::ToggleIsland) => app.set_island_enabled(!app.config.island_enabled),
+        Some(Action::SetIslandAnchor(anchor)) => app.set_island_anchor(anchor),
+        Some(Action::SetCloseAction(action)) => app.set_close_action(action),
         Some(Action::AskDelete) => app.confirm_delete = true,
         Some(Action::ConfirmDelete) => {
             app.confirm_delete = false;
@@ -213,7 +217,6 @@ impl ContentGeometry {
     fn right(self) -> f32 {
         self.left + self.width
     }
-
 }
 
 fn content_geometry(window: Vec2) -> ContentGeometry {
@@ -251,7 +254,9 @@ struct SidebarGeometry {
     panel: (f32, f32, f32, f32),
     list: (f32, f32, f32, f32),
     add: (f32, f32, f32, f32),
-    toggle: (f32, f32, f32, f32),
+    anchors: (f32, f32, f32, f32),
+    close_row: (f32, f32, f32, f32),
+    island: (f32, f32, f32, f32),
 }
 
 fn sidebar_geometry(window: Vec2) -> SidebarGeometry {
@@ -261,20 +266,32 @@ fn sidebar_geometry(window: Vec2) -> SidebarGeometry {
         SIDEBAR_W,
         (window.y - PAGE_MARGIN * 2.0).max(0.0),
     );
-    let toggle = (
-        SIDEBAR_INNER_LEFT,
-        (window.y - PAGE_MARGIN - 32.0).max(PAGE_MARGIN),
-        SIDEBAR_INNER_W,
-        32.0,
-    );
     let add = (
         SIDEBAR_INNER_LEFT,
-        (toggle.1 - 8.0 - 38.0).max(PAGE_MARGIN),
+        (window.y - PAGE_MARGIN - 38.0).max(PAGE_MARGIN),
         SIDEBAR_INNER_W,
         38.0,
     );
+    let anchors = (
+        SIDEBAR_INNER_LEFT,
+        (add.1 - 8.0 - 26.0).max(PAGE_MARGIN),
+        SIDEBAR_INNER_W,
+        26.0,
+    );
+    let close_row = (
+        SIDEBAR_INNER_LEFT,
+        (anchors.1 - 6.0 - 26.0).max(PAGE_MARGIN),
+        SIDEBAR_INNER_W,
+        26.0,
+    );
+    let island = (
+        SIDEBAR_INNER_LEFT,
+        (close_row.1 - 6.0 - 32.0).max(PAGE_MARGIN),
+        SIDEBAR_INNER_W,
+        32.0,
+    );
     let list_top = 142.0;
-    let list_bottom = (add.1 - 10.0).max(list_top + 40.0);
+    let list_bottom = (island.1 - 10.0).max(list_top + 40.0);
     let list = (
         SIDEBAR_INNER_LEFT,
         list_top,
@@ -285,7 +302,9 @@ fn sidebar_geometry(window: Vec2) -> SidebarGeometry {
         panel,
         list,
         add,
-        toggle,
+        anchors,
+        close_row,
+        island,
     }
 }
 
@@ -349,13 +368,23 @@ fn overview_geometry(window: Vec2) -> OverviewGeometry {
     let row2_y = toolbar_y + OV_TOOLBAR_H + OV_TOOLBAR_GAP;
     let sort_w = 240.0;
     let sort_x = (content.right() - sort_w).max(content.left);
-    let sort = (sort_x, row2_y, (content.right() - sort_x).max(0.0), OV_TOOLBAR_H);
+    let sort = (
+        sort_x,
+        row2_y,
+        (content.right() - sort_x).max(0.0),
+        OV_TOOLBAR_H,
+    );
     let search_w = sort_w.min((sort_x - content.left - 12.0).max(120.0));
     let search = (content.left, row2_y, search_w, OV_TOOLBAR_H);
 
     let list_top = row2_y + OV_TOOLBAR_H + 12.0;
     let list_bottom = (window.y - 60.0).max(list_top + 80.0);
-    let list = (content.left, list_top, content.width, list_bottom - list_top);
+    let list = (
+        content.left,
+        list_top,
+        content.width,
+        list_bottom - list_top,
+    );
 
     OverviewGeometry {
         content,
@@ -399,11 +428,7 @@ fn table_geometry(width: f32) -> TableGeometry {
     let name_w = (badge_x - 8.0 - name_x).max(0.0);
     let quota_right = days_left - 12.0;
     let quota_w = ((quota_right - 14.0 - 24.0) / 3.0).max(0.0);
-    let quota_x = [
-        14.0,
-        14.0 + quota_w + 12.0,
-        14.0 + (quota_w + 12.0) * 2.0,
-    ];
+    let quota_x = [14.0, 14.0 + quota_w + 12.0, 14.0 + (quota_w + 12.0) * 2.0];
     TableGeometry {
         row_width: (width - 2.0).max(0.0),
         avatar_x: 14.0,
@@ -463,8 +488,13 @@ fn form_geometry(window: Vec2) -> FormGeometry {
 }
 
 fn card(ui: &Ui, bounds: egui::Rect) {
-    ui.painter()
-        .rect(bounds, 10.0, CARD, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    ui.painter().rect(
+        bounds,
+        10.0,
+        CARD,
+        Stroke::new(1.0, BORDER),
+        StrokeKind::Inside,
+    );
 }
 
 /// 单行文本，超出宽度时用省略号截断。
@@ -504,7 +534,11 @@ fn trunc_at(
         Align::Center => bounds.center().x - size.x * 0.5,
         Align::Max => bounds.right() - size.x,
     };
-    painter.galley(Pos2::new(x, bounds.center().y - size.y * 0.5), galley, color);
+    painter.galley(
+        Pos2::new(x, bounds.center().y - size.y * 0.5),
+        galley,
+        color,
+    );
 }
 
 fn plain(ui: &Ui, center: Pos2, align: Align2, text: &str, font: FontId, color: Color32) {
@@ -559,7 +593,11 @@ fn button(
     kind: ButtonKind,
     enabled: bool,
 ) -> bool {
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let response = ui.interact(bounds, id, sense);
     if enabled {
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, caption));
@@ -767,7 +805,11 @@ fn min_remaining(account: &Account) -> Option<u8> {
 }
 
 fn healthy_count(app: &App) -> (usize, usize) {
-    let limited = app.accounts.iter().filter(|account| is_limited(account)).count();
+    let limited = app
+        .accounts
+        .iter()
+        .filter(|account| is_limited(account))
+        .count();
     (app.accounts.len() - limited, limited)
 }
 
@@ -851,9 +893,7 @@ fn visible_accounts(app: &App) -> Vec<usize> {
             OverviewFilter::Healthy => !is_limited(account),
             OverviewFilter::Limited => is_limited(account),
         })
-        .filter(|(_, account)| {
-            search.is_empty() || account.name.to_lowercase().contains(&search)
-        })
+        .filter(|(_, account)| search.is_empty() || account.name.to_lowercase().contains(&search))
         .map(|(index, _)| index)
         .collect();
 
@@ -863,7 +903,10 @@ fn visible_accounts(app: &App) -> Vec<usize> {
             min_remaining(&app.accounts[b]).cmp(&min_remaining(&app.accounts[a]))
         }),
         OverviewSort::DaysAsc => indices.sort_by(|&a, &b| {
-            let (a, b) = (account_days_key(&app.accounts[a]), account_days_key(&app.accounts[b]));
+            let (a, b) = (
+                account_days_key(&app.accounts[a]),
+                account_days_key(&app.accounts[b]),
+            );
             match (a, b) {
                 (Some(x), Some(y)) => x.cmp(&y),
                 (Some(_), None) => std::cmp::Ordering::Less,
@@ -872,7 +915,10 @@ fn visible_accounts(app: &App) -> Vec<usize> {
             }
         }),
         OverviewSort::DaysDesc => indices.sort_by(|&a, &b| {
-            let (a, b) = (account_days_key(&app.accounts[a]), account_days_key(&app.accounts[b]));
+            let (a, b) = (
+                account_days_key(&app.accounts[a]),
+                account_days_key(&app.accounts[b]),
+            );
             match (a, b) {
                 (Some(x), Some(y)) => y.cmp(&x),
                 (Some(_), None) => std::cmp::Ordering::Less,
@@ -1080,7 +1126,11 @@ fn sidebar(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
                 continue;
             }
 
-            let sense = if interactive { Sense::click() } else { Sense::hover() };
+            let sense = if interactive {
+                Sense::click()
+            } else {
+                Sense::hover()
+            };
             let response = ui.interact(
                 row.intersect(list),
                 Id::unique(("account_row", account.id)),
@@ -1189,27 +1239,235 @@ fn sidebar(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
         *action = Some(Action::OpenAdd);
     }
 
-    let toggle_bounds = rect(
+    let anchors_bounds = rect(
         ui,
-        geometry.toggle.0,
-        geometry.toggle.1,
-        geometry.toggle.2,
-        geometry.toggle.3,
+        geometry.anchors.0,
+        geometry.anchors.1,
+        geometry.anchors.2,
+        geometry.anchors.3,
     );
-    if button(
+    island_anchor_row(
         ui,
-        toggle_bounds,
-        Id::unique("toggle_popup"),
-        if app.popup_open {
-            "关闭悬浮窗"
-        } else {
-            "悬浮总览"
-        },
-        ButtonKind::Secondary,
-        true,
-    ) {
-        *action = Some(Action::TogglePopup);
+        anchors_bounds,
+        app.config.island_anchor,
+        interactive,
+        action,
+    );
+
+    let close_bounds = rect(
+        ui,
+        geometry.close_row.0,
+        geometry.close_row.1,
+        geometry.close_row.2,
+        geometry.close_row.3,
+    );
+    close_action_row(
+        ui,
+        close_bounds,
+        app.config.close_action,
+        interactive,
+        action,
+    );
+
+    let island_bounds = rect(
+        ui,
+        geometry.island.0,
+        geometry.island.1,
+        geometry.island.2,
+        geometry.island.3,
+    );
+    if island_switch_row(ui, island_bounds, app.config.island_enabled, interactive) {
+        *action = Some(Action::ToggleIsland);
     }
+}
+
+/// 灵动岛停靠行：四等分图标按钮，选中项填 `SELECTED` 并高亮图标。
+fn island_anchor_row(
+    ui: &Ui,
+    bounds: egui::Rect,
+    selected: IslandAnchor,
+    interactive: bool,
+    action: &mut Option<Action>,
+) {
+    let gap = 4.0;
+    let segment = ((bounds.width() - gap * 3.0) / 4.0).max(0.0);
+    for (index, anchor) in IslandAnchor::ALL.iter().copied().enumerate() {
+        let cell = egui::Rect::from_min_size(
+            Pos2::new(bounds.left() + index as f32 * (segment + gap), bounds.top()),
+            Vec2::new(segment, bounds.height()),
+        );
+        let response = ui.interact(
+            cell,
+            Id::unique(("island_anchor", index)),
+            if interactive {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let label = format!("停靠{}", anchor.label());
+        if interactive {
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+            response
+                .clone()
+                .on_hover_text(&label)
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+
+        let is_selected = anchor == selected;
+        if is_selected {
+            ui.painter().rect_filled(cell, 6.0, SELECTED);
+        } else if interactive && response.hovered() {
+            ui.painter().rect_filled(cell, 6.0, ROW_HOVER);
+        }
+        paint_icon(
+            ui.painter(),
+            cell.center(),
+            15.0,
+            match anchor {
+                IslandAnchor::Top => IslandIcon::DockTop,
+                IslandAnchor::Left => IslandIcon::DockLeft,
+                IslandAnchor::Right => IslandIcon::DockRight,
+                IslandAnchor::Bottom => IslandIcon::DockBottom,
+            },
+            if is_selected { ACCENT } else { MUTED },
+        );
+
+        if interactive && response.clicked() {
+            *action = Some(Action::SetIslandAnchor(anchor));
+        }
+    }
+}
+
+/// 关闭按钮行为：两段等宽按钮，选中项填 `SELECTED`。
+fn close_action_row(
+    ui: &Ui,
+    bounds: egui::Rect,
+    selected: CloseAction,
+    interactive: bool,
+    action: &mut Option<Action>,
+) {
+    let gap = 4.0;
+    let segment = ((bounds.width() - gap) / 2.0).max(0.0);
+    for (index, choice) in CloseAction::ALL.iter().copied().enumerate() {
+        let cell = egui::Rect::from_min_size(
+            Pos2::new(bounds.left() + index as f32 * (segment + gap), bounds.top()),
+            Vec2::new(segment, bounds.height()),
+        );
+        let response = ui.interact(
+            cell,
+            Id::unique(("close_action", index)),
+            if interactive {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let is_selected = choice == selected;
+        if interactive {
+            let hover = match choice {
+                CloseAction::Exit => "关闭窗口时退出程序",
+                CloseAction::Tray => "关闭窗口时收进系统托盘",
+            };
+            response.widget_info(|| {
+                WidgetInfo::selected(Role::RadioButton, true, is_selected, choice.label())
+            });
+            response
+                .clone()
+                .on_hover_text(hover)
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+
+        if is_selected {
+            ui.painter().rect_filled(cell, 6.0, SELECTED);
+        } else if interactive && response.hovered() {
+            ui.painter().rect_filled(cell, 6.0, ROW_HOVER);
+        }
+        if interactive && response.has_focus() {
+            ui.painter().rect(
+                cell.shrink(3.0),
+                4.0,
+                Color32::TRANSPARENT,
+                Stroke::new(1.0, ACCENT),
+                StrokeKind::Inside,
+            );
+        }
+        trunc(
+            ui,
+            cell.shrink2(Vec2::new(4.0, 0.0)),
+            Align2::CENTER_CENTER,
+            choice.label(),
+            FontId::proportional(SMALL_PT),
+            if is_selected { TEXT } else { MUTED },
+        );
+
+        if interactive && response.clicked() {
+            *action = Some(Action::SetCloseAction(choice));
+        }
+    }
+}
+
+/// 灵动岛开关行：整行可点，右侧 34×20 轨道 + 插值圆钮。
+fn island_switch_row(ui: &Ui, bounds: egui::Rect, on: bool, interactive: bool) -> bool {
+    let response = ui.interact(
+        bounds,
+        Id::unique("island_toggle"),
+        if interactive {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    if interactive {
+        response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, "灵动岛"));
+        response
+            .clone()
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.hovered() {
+            ui.painter().rect_filled(bounds, 6.0, ROW_HOVER);
+        }
+    }
+
+    let track = egui::Rect::from_min_size(
+        Pos2::new(bounds.right() - 34.0, bounds.center().y - 10.0),
+        Vec2::new(34.0, 20.0),
+    );
+    let knob = ui
+        .ctx()
+        .animate_bool_with_time(Id::unique("island_knob"), on, 0.12);
+    ui.painter()
+        .rect_filled(track, 10.0, if on { ACCENT } else { BORDER });
+    let knob_min = track.left() + 10.0;
+    let knob_x = knob_min + (track.right() - 10.0 - knob_min) * knob;
+    ui.painter().circle_filled(
+        Pos2::new(knob_x, track.center().y),
+        8.0,
+        if on { TEXT } else { MUTED },
+    );
+    trunc(
+        ui,
+        egui::Rect::from_min_size(
+            Pos2::new(bounds.left() + 2.0, bounds.top()),
+            Vec2::new(
+                (track.left() - 8.0 - bounds.left()).max(0.0),
+                bounds.height(),
+            ),
+        ),
+        Align2::LEFT_CENTER,
+        "灵动岛",
+        FontId::proportional(BODY_PT),
+        if interactive { TEXT } else { MUTED },
+    );
+
+    if !interactive {
+        return false;
+    }
+    if response.clicked() {
+        response.request_focus();
+    }
+    let keyboard = response.has_focus()
+        && ui.input(|input| input.key_pressed(Key::Enter) || input.key_pressed(Key::Space));
+    response.clicked() || keyboard
 }
 
 /// 侧栏 24×24 品牌标记，几何取自 `assets/logo-spec.md` §3/§5。
@@ -1245,9 +1503,7 @@ fn draw_logo(ui: &Ui, bounds: egui::Rect) {
     for step in 0..steps {
         let a0 = start + sweep * (step as f32 / steps as f32);
         let a1 = start + sweep * ((step + 1) as f32 / steps as f32);
-        let point = |angle: f32, radius: f32| {
-            center + Vec2::new(angle.cos(), angle.sin()) * radius
-        };
+        let point = |angle: f32, radius: f32| center + Vec2::new(angle.cos(), angle.sin()) * radius;
         painter.add(Shape::convex_polygon(
             vec![
                 point(a0, inner),
@@ -1270,7 +1526,11 @@ fn grid_glyph(painter: &egui::Painter, center: Pos2, color: Color32) {
     for dx in [-1.0_f32, 1.0] {
         for dy in [-1.0_f32, 1.0] {
             let min = center + Vec2::new(dx * offset - side * 0.5, dy * offset - side * 0.5);
-            painter.rect_filled(egui::Rect::from_min_size(min, Vec2::splat(side)), 0.9, color);
+            painter.rect_filled(
+                egui::Rect::from_min_size(min, Vec2::splat(side)),
+                0.9,
+                color,
+            );
         }
     }
 }
@@ -1282,10 +1542,7 @@ fn list_glyph(painter: &egui::Painter, center: Pos2, color: Color32) {
         let y = center.y + row * 3.0;
         painter.circle_filled(Pos2::new(center.x - 5.0, y), 0.9, color);
         painter.line_segment(
-            [
-                Pos2::new(center.x - 2.0, y),
-                Pos2::new(center.x + span, y),
-            ],
+            [Pos2::new(center.x - 2.0, y), Pos2::new(center.x + span, y)],
             Stroke::new(1.2, color),
         );
     }
@@ -1324,13 +1581,7 @@ fn dashboard(app: &App, ui: &mut Ui, action: &mut Option<Action>) {
 
     trunc(
         ui,
-        rect(
-            ui,
-            left,
-            header_y,
-            (title_right - left).max(0.0),
-            30.0,
-        ),
+        rect(ui, left, header_y, (title_right - left).max(0.0), 30.0),
         Align2::LEFT_CENTER,
         &account.name,
         FontId::proportional(CONTENT_TITLE_PT),
@@ -1382,7 +1633,13 @@ fn dashboard(app: &App, ui: &mut Ui, action: &mut Option<Action>) {
         ui,
         account,
         now,
-        rect(ui, left, geometry.quota_y, content.width(), geometry.quota_h),
+        rect(
+            ui,
+            left,
+            geometry.quota_y,
+            content.width(),
+            geometry.quota_h,
+        ),
     );
     key_card(
         app,
@@ -1396,7 +1653,7 @@ fn dashboard(app: &App, ui: &mut Ui, action: &mut Option<Action>) {
 
 // ---- Overview ----------------------------------------------------------
 
-/// 总览列表与悬浮总览共用的细滚动条：默认 BORDER 滑块在深色背景上几乎不可见，
+/// 总览列表的细滚动条：默认 BORDER 滑块在深色背景上几乎不可见，
 /// 因此把轨道与滑块都改为实心颜色。
 fn apply_thin_scroll_style(ui: &mut Ui) {
     let mut style = egui::style::ScrollStyle::thin();
@@ -1440,8 +1697,8 @@ fn overview(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
         TEXT,
     );
     let pill_text = format!("{healthy} 个可用 · {limited} 个限流");
-    let pill_x = (content_left + measure(ui, "账户用量总览", title_font) + 10.0)
-        .min(content_left + 220.0);
+    let pill_x =
+        (content_left + measure(ui, "账户用量总览", title_font) + 10.0).min(content_left + 220.0);
     let refresh_left = content_right - 72.0;
     let pill_w = (measure(ui, &pill_text, small_font.clone()) + 20.0)
         .min((refresh_left - 8.0 - pill_x).max(40.0));
@@ -1462,7 +1719,13 @@ fn overview(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
     );
     trunc(
         ui,
-        rect(ui, content_left, header_top + 28.0, geometry.content.width, 14.0),
+        rect(
+            ui,
+            content_left,
+            header_top + 28.0,
+            geometry.content.width,
+            14.0,
+        ),
         Align2::LEFT_CENTER,
         "集中对比各账户 5 小时、每周、月度配额余量与账期剩余天数",
         small_font,
@@ -1532,13 +1795,7 @@ fn overview(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
         }
         None => ("暂无可用".to_string(), "全部账户已限流".to_string()),
     };
-    kpi_text(
-        ui,
-        kpi_cells[1],
-        "当前优先推荐",
-        &best_value,
-        &best_foot,
-    );
+    kpi_text(ui, kpi_cells[1], "当前优先推荐", &best_value, &best_foot);
 
     let (avg_value, avg_foot) = match average_remaining(app) {
         Some((monthly, rolling)) => (
@@ -1547,13 +1804,7 @@ fn overview(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
         ),
         None => ("—".to_string(), "暂无数据".to_string()),
     };
-    kpi_text(
-        ui,
-        kpi_cells[2],
-        "可用池平均余量",
-        &avg_value,
-        &avg_foot,
-    );
+    kpi_text(ui, kpi_cells[2], "可用池平均余量", &avg_value, &avg_foot);
 
     let (reset_value, reset_foot) = match soonest_reset(app, now) {
         Some(index) => {
@@ -1567,13 +1818,7 @@ fn overview(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
         }
         None => ("—".to_string(), "等待数据".to_string()),
     };
-    kpi_text(
-        ui,
-        kpi_cells[3],
-        "最近周期重置",
-        &reset_value,
-        &reset_foot,
-    );
+    kpi_text(ui, kpi_cells[3], "最近周期重置", &reset_value, &reset_foot);
 
     // 4c 工具条
     let toolbar_y = geometry.toolbar_y;
@@ -1612,22 +1857,13 @@ fn overview(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
     }
 
     let toggle = rect(ui, toggle_left, toolbar_y, 56.0, OV_TOOLBAR_H);
-    let table_hit = egui::Rect::from_min_size(
-        toggle.min + Vec2::new(0.0, 2.0),
-        Vec2::new(26.0, 24.0),
-    );
-    let cards_hit = egui::Rect::from_min_size(
-        toggle.min + Vec2::new(28.0, 2.0),
-        Vec2::new(26.0, 24.0),
-    );
+    let table_hit =
+        egui::Rect::from_min_size(toggle.min + Vec2::new(0.0, 2.0), Vec2::new(26.0, 24.0));
+    let cards_hit =
+        egui::Rect::from_min_size(toggle.min + Vec2::new(28.0, 2.0), Vec2::new(26.0, 24.0));
     let table_selected = app.overview_layout == OverviewLayout::Table;
     for (hit, selected, id, is_table) in [
-        (
-            table_hit,
-            table_selected,
-            Id::unique("ov_view_table"),
-            true,
-        ),
+        (table_hit, table_selected, Id::unique("ov_view_table"), true),
         (
             cards_hit,
             !table_selected,
@@ -1640,7 +1876,11 @@ fn overview(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
             WidgetInfo::labeled(
                 Role::Button,
                 true,
-                if is_table { "表格视图" } else { "卡片视图" },
+                if is_table {
+                    "表格视图"
+                } else {
+                    "卡片视图"
+                },
             )
         });
         if selected {
@@ -1784,18 +2024,15 @@ fn overview(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
                     let opacity = (offset / OV_TOP_FADE_H).clamp(0.0, 1.0);
                     let top_fade = egui::Rect::from_min_max(
                         view_rect.left_top(),
-                        Pos2::new(
-                            view_rect.right() - 6.0,
-                            view_rect.top() + OV_TOP_FADE_H,
-                        ),
+                        Pos2::new(view_rect.right() - 6.0, view_rect.top() + OV_TOP_FADE_H),
                     );
-                    ui.painter().with_clip_rect(view_rect).add(
-                        egui::Shape::gradient_rect(
+                    ui.painter()
+                        .with_clip_rect(view_rect)
+                        .add(egui::Shape::gradient_rect(
                             top_fade,
                             egui::Direction::TopDown,
                             [BG.gamma_multiply(opacity), Color32::TRANSPARENT],
-                        ),
-                    );
+                        ));
                 }
 
                 // 底部渐隐：内容仍有下移空间时，把被视口截断的半行淡入背景，
@@ -1811,13 +2048,13 @@ fn overview(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
                     );
                     // 越接近底部渐隐越淡，滚到底时彻底消失。
                     let opacity = (remaining / OV_FADE_H).clamp(0.0, 1.0);
-                    ui.painter().with_clip_rect(view_rect).add(
-                        egui::Shape::gradient_rect(
+                    ui.painter()
+                        .with_clip_rect(view_rect)
+                        .add(egui::Shape::gradient_rect(
                             fade,
                             egui::Direction::BottomUp,
                             [BG.gamma_multiply(opacity), Color32::TRANSPARENT],
-                        ),
-                    );
+                        ));
                 }
             },
         );
@@ -1909,7 +2146,11 @@ fn quota_bar(painter: &egui::Painter, bounds: egui::Rect, meter: Option<&Meter>)
     };
     let width = bounds.width() * percent as f32 / 100.0;
     if width > 0.0 {
-        let color = if danger { DANGER } else { severity_color(meter) };
+        let color = if danger {
+            DANGER
+        } else {
+            severity_color(meter)
+        };
         painter.rect_filled(
             egui::Rect::from_min_size(bounds.min, Vec2::new(width, bounds.height())),
             2.0,
@@ -1946,10 +2187,7 @@ fn label_value_row(
     );
     trunc_at(
         painter,
-        egui::Rect::from_min_size(
-            Pos2::new(right - value_w, y),
-            Vec2::new(value_w, height),
-        ),
+        egui::Rect::from_min_size(Pos2::new(right - value_w, y), Vec2::new(value_w, height)),
         Align2::RIGHT_CENTER,
         value,
         value_font,
@@ -2064,7 +2302,11 @@ fn table_view(
         painter.rect_filled(
             avatar,
             9.0,
-            if limited { PILL_DANGER_BG } else { PILL_ACCENT_BG },
+            if limited {
+                PILL_DANGER_BG
+            } else {
+                PILL_ACCENT_BG
+            },
         );
         let initial = account
             .name
@@ -2123,8 +2365,7 @@ fn table_view(
         let (kind, status) = account_status(account);
         let status_font = FontId::proportional(CARD_TITLE_PT);
         // 状态徽章永不越过剩余天数列（至少留 8pt 间隙）。
-        let status_w = (measure(ui, status, status_font.clone()) + 20.0)
-            .min(geometry.status_w);
+        let status_w = (measure(ui, status, status_font.clone()) + 20.0).min(geometry.status_w);
         let status_pill = egui::Rect::from_min_size(
             Pos2::new(row.left() + geometry.status_x, row.top() + 12.0),
             Vec2::new(status_w, 20.0),
@@ -2242,8 +2483,7 @@ fn cards_view(
         let account = &app.accounts[*index];
         let x = left + (offset % 2) as f32 * (card_w + layout.gap);
         let y = top + (offset / 2) as f32 * (layout.card_h + layout.gap);
-        let bounds =
-            egui::Rect::from_min_size(Pos2::new(x, y), Vec2::new(card_w, layout.card_h));
+        let bounds = egui::Rect::from_min_size(Pos2::new(x, y), Vec2::new(card_w, layout.card_h));
         if bounds.bottom() < clip.top() || bounds.top() > clip.bottom() {
             continue;
         }
@@ -2265,8 +2505,8 @@ fn cards_view(
         let (kind, status) = account_status(account);
         let status_font = FontId::proportional(CARD_TITLE_PT);
         // 状态徽章右对齐；名称与推荐徽章依次从右侧让位，三者互不重叠。
-        let status_w = (measure(ui, status, status_font.clone()) + 20.0)
-            .min((card_w - 84.0).max(20.0));
+        let status_w =
+            (measure(ui, status, status_font.clone()) + 20.0).min((card_w - 84.0).max(20.0));
         let header_right = x + card_w - 12.0;
         let status_pill = egui::Rect::from_min_size(
             Pos2::new(header_right - status_w, y + 9.0),
@@ -2274,8 +2514,10 @@ fn cards_view(
         );
         let mut name_right = header_right - status_w - OV_QUOTA_GAP;
         if best == Some(*index) {
-            let badge =
-                egui::Rect::from_min_size(Pos2::new(name_right - 40.0, y + 11.0), Vec2::new(40.0, 14.0));
+            let badge = egui::Rect::from_min_size(
+                Pos2::new(name_right - 40.0, y + 11.0),
+                Vec2::new(40.0, 14.0),
+            );
             painter.rect_filled(badge, 4.0, PILL_SUCCESS_BG);
             painter.text(
                 badge.center(),
@@ -2454,7 +2696,9 @@ fn status_bar(app: &App, ui: &mut Ui, action: &mut Option<Action>) {
     );
 
     let newest = match app.view {
-        View::Dashboard => app.selected_account().and_then(|account| account.last_updated),
+        View::Dashboard => app
+            .selected_account()
+            .and_then(|account| account.last_updated),
         _ => app
             .accounts
             .iter()
@@ -2505,10 +2749,7 @@ fn status_bar(app: &App, ui: &mut Ui, action: &mut Option<Action>) {
                 ui,
                 egui::Rect::from_min_size(
                     at + Vec2::new(x, top + 16.0),
-                    Vec2::new(
-                        (sync_rect.left() - at.x - 8.0 - x).max(0.0),
-                        15.0,
-                    ),
+                    Vec2::new((sync_rect.left() - at.x - 8.0 - x).max(0.0), 15.0),
                 ),
                 Align2::LEFT_CENTER,
                 note,
@@ -2569,7 +2810,14 @@ fn plan_card(
                 Pos2::new(bounds.left() + 16.0, bounds.top() + 24.5),
                 Vec2::new((split - 16.0).max(20.0), 43.0),
             );
-            trunc(ui, number_rect, Align2::LEFT_CENTER, &days, number_font.clone(), TEXT);
+            trunc(
+                ui,
+                number_rect,
+                Align2::LEFT_CENTER,
+                &days,
+                number_font.clone(),
+                TEXT,
+            );
             let number_width = measure(ui, &days, number_font).min(number_rect.width());
             let suffix_left = bounds.left() + 20.0 + number_width;
             let suffix_right = meta_x - 8.0;
@@ -2685,7 +2933,11 @@ fn quota_card(
             usage::monthly_subtitle(&usage.monthly),
         );
     } else {
-        let subtitle = if account.fetching { "获取中" } else { "等待数据" };
+        let subtitle = if account.fetching {
+            "获取中"
+        } else {
+            "等待数据"
+        };
         for (offset, label) in [
             (42.0, "5 小时额度"),
             (102.0, "每周额度"),
@@ -2906,7 +3158,8 @@ fn form(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
     }
 
     if app.focus_name {
-        ui.ctx().memory_mut(|memory| memory.request_focus(name_id()));
+        ui.ctx()
+            .memory_mut(|memory| memory.request_focus(name_id()));
         app.focus_name = false;
     }
 
@@ -2939,7 +3192,11 @@ fn form(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
         ui,
         show_key_frame,
         Id::unique("show_key_form"),
-        if app.show_key_form { "隐藏" } else { "显示" },
+        if app.show_key_form {
+            "隐藏"
+        } else {
+            "显示"
+        },
         ButtonKind::Secondary,
         true,
     ) {
@@ -3026,9 +3283,7 @@ fn form(app: &mut App, ui: &mut Ui, action: &mut Option<Action>) {
     if submit {
         *action = Some(Action::Save);
     }
-    if !app.confirm_delete
-        && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
-    {
+    if !app.confirm_delete && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
         *action = Some(Action::Cancel);
     }
 }
@@ -3104,310 +3359,6 @@ fn mask_key(key: &str) -> String {
     }
 }
 
-// ---- 悬浮总览 ----------------------------------------------------------
-
-/// 悬浮总览这一帧的窗口状态：关闭请求与位置/尺寸（逻辑点）。
-#[derive(Default)]
-pub struct PopupFrame {
-    pub closed: bool,
-    pub outer: Option<(i32, i32)>,
-    pub size: Option<(i32, i32)>,
-}
-
-/// 宿主一个独立原生视口。位置只在保存值仍与显示器相交时恢复；
-/// 尺寸来自配置并夹在最小尺寸内。
-pub fn popup(app: &mut App, ctx: &egui::Context) -> PopupFrame {
-    let (width, height) = app.popup_inner_size();
-    let mut builder = egui::ViewportBuilder::default()
-        .with_title(crate::app::POPUP_TITLE)
-        .with_inner_size([width, height])
-        .with_min_inner_size([
-            crate::app::POPUP_MIN_WIDTH as f32,
-            crate::app::POPUP_MIN_HEIGHT as f32,
-        ])
-        .with_resizable(true)
-        .with_decorations(true)
-        .with_always_on_top();
-    if let (Some(x), Some(y)) = (app.config.popup_x, app.config.popup_y) {
-        if let Some(position) = crate::visible_position(x, y, width, height) {
-            builder = builder.with_position(position);
-        }
-    }
-
-    let mut frame = PopupFrame::default();
-    ctx.show_viewport_immediate(
-        egui::ViewportId::from_hash_of("overview_popup"),
-        builder,
-        |ui, _class| {
-            let (closed, outer, inner) = ui.ctx().input(|input| {
-                let viewport = input.viewport();
-                (
-                    viewport.close_requested(),
-                    viewport.outer_rect,
-                    viewport.inner_rect,
-                )
-            });
-            frame.closed = closed;
-            if let Some(rect) = outer {
-                frame.outer = Some((rect.min.x.round() as i32, rect.min.y.round() as i32));
-            }
-            if let Some(rect) = inner {
-                let size = (rect.width().round() as i32, rect.height().round() as i32);
-                if size.0 > 0 && size.1 > 0 {
-                    frame.size = Some(size);
-                }
-            }
-            popup_body(app, ui);
-        },
-    );
-    frame
-}
-
-fn popup_body(app: &mut App, ui: &mut Ui) {
-    let window = ui.max_rect();
-    ui.painter().rect_filled(window, 0.0, BG);
-
-    let pad = 16.0;
-    let left = window.left() + pad;
-    let right = window.right() - pad;
-    let width = (right - left).max(0.0);
-    let top = window.top() + pad;
-    let (healthy, limited) = healthy_count(app);
-
-    trunc(
-        ui,
-        egui::Rect::from_min_size(
-            Pos2::new(left, top),
-            Vec2::new((width - 72.0).max(0.0), 24.0),
-        ),
-        Align2::LEFT_CENTER,
-        crate::app::POPUP_TITLE,
-        FontId::proportional(OV_TITLE_PT),
-        TEXT,
-    );
-    trunc(
-        ui,
-        egui::Rect::from_min_size(Pos2::new(left, top + 26.0), Vec2::new(width, 14.0)),
-        Align2::LEFT_CENTER,
-        &format!("{healthy} 个可用 · {limited} 个限流"),
-        FontId::proportional(CARD_TITLE_PT),
-        MUTED,
-    );
-
-    let any_key = app.accounts.iter().any(|account| account.key.is_some());
-    let mut refresh = false;
-    if button(
-        ui,
-        egui::Rect::from_min_size(
-            Pos2::new(right - 64.0, top + 2.0),
-            Vec2::new(64.0, 28.0),
-        ),
-        Id::unique("popup_refresh"),
-        "刷新",
-        ButtonKind::Secondary,
-        !app.fetching_cycle && any_key,
-    ) {
-        refresh = true;
-    }
-
-    let divider_y = top + 50.0;
-    ui.painter().line_segment(
-        [
-            Pos2::new(left, divider_y),
-            Pos2::new(right, divider_y),
-        ],
-        Stroke::new(1.0, BORDER),
-    );
-
-    let scroll_bounds = egui::Rect::from_min_max(
-        Pos2::new(left, divider_y + 8.0),
-        Pos2::new(right, window.bottom() - 12.0),
-    );
-    let mut clicked = None;
-    if app.accounts.is_empty() {
-        let center = scroll_bounds.center();
-        plain(
-            ui,
-            center - Vec2::new(0.0, 10.0),
-            Align2::CENTER_CENTER,
-            "还没有账户",
-            FontId::proportional(BODY_PT),
-            MUTED,
-        );
-        plain(
-            ui,
-            center + Vec2::new(0.0, 12.0),
-            Align2::CENTER_CENTER,
-            "点击主窗口「+ 添加账户」创建",
-            FontId::proportional(SMALL_PT),
-            MUTED,
-        );
-    } else {
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(scroll_bounds)
-                .layout(egui::Layout::top_down(Align::Min)),
-            |ui| {
-                apply_thin_scroll_style(ui);
-                egui::ScrollArea::vertical()
-                    .id_salt("popup_accounts")
-                    .scroll_bar_visibility(
-                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
-                    )
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for account in &app.accounts {
-                            let card_w = ui.available_width();
-                            let (bounds, response) = ui.allocate_exact_size(
-                                Vec2::new(card_w, 126.0),
-                                Sense::click(),
-                            );
-                            response.widget_info(|| {
-                                WidgetInfo::labeled(Role::Button, true, &account.name)
-                            });
-                            popup_card(ui, bounds, account, response.hovered());
-                            if response.clicked() {
-                                clicked = Some(account.id);
-                            }
-                            ui.add_space(10.0);
-                        }
-                    });
-            },
-        );
-    }
-
-    if refresh {
-        app.start_cycle(true);
-    }
-    if let Some(id) = clicked {
-        app.overview_back = true;
-        app.select_account(id);
-        app.view = View::Dashboard;
-        app.confirm_delete = false;
-        app.show_key = false;
-        ui.ctx().send_viewport_cmd_to(
-            egui::ViewportId::ROOT,
-            egui::ViewportCommand::Focus,
-        );
-    }
-}
-
-fn popup_card(ui: &Ui, bounds: egui::Rect, account: &Account, hovered: bool) {
-    let painter = ui.painter();
-    let limited = is_limited(account);
-    let border = if limited {
-        DANGER
-    } else if hovered {
-        MUTED
-    } else {
-        BORDER
-    };
-    painter.rect(
-        bounds,
-        8.0,
-        if hovered { ROW_HOVER } else { CARD },
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
-    );
-
-    let pad = 12.0;
-    let left = bounds.left() + pad;
-    let right = bounds.right() - pad;
-    let (kind, status) = account_status(account);
-    let status_font = FontId::proportional(CARD_TITLE_PT);
-    let status_w = (measure(ui, status, status_font.clone()) + 18.0)
-        .min((bounds.width() * 0.45).max(30.0));
-    let pill = egui::Rect::from_min_size(
-        Pos2::new(right - status_w, bounds.top() + 8.0),
-        Vec2::new(status_w, 18.0),
-    );
-    painter.rect_filled(pill, 9.0, pill_background(kind));
-    trunc_at(
-        painter,
-        pill,
-        Align2::CENTER_CENTER,
-        status,
-        status_font,
-        status_color(kind),
-    );
-
-    trunc(
-        ui,
-        egui::Rect::from_min_size(
-            Pos2::new(left, bounds.top() + 6.0),
-            Vec2::new((pill.left() - 8.0 - left).max(0.0), 20.0),
-        ),
-        Align2::LEFT_CENTER,
-        &account.name,
-        FontId::proportional(13.5 * 4.0 / 3.0),
-        TEXT,
-    );
-
-    let meters: [Option<&Meter>; 3] = match account.usage.as_ref() {
-        Some(usage) => [
-            Some(&usage.rolling),
-            Some(&usage.weekly),
-            Some(&usage.monthly),
-        ],
-        None => [None, None, None],
-    };
-    let labels = ["5 小时", "每周", "月度"];
-    for i in 0..3 {
-        let row_y = bounds.top() + 34.0 + i as f32 * 26.0;
-        let (value, color) = match meters[i] {
-            Some(meter) => (usage::remaining_text(meter), severity_color(meter)),
-            None => ("—".to_string(), MUTED),
-        };
-        label_value_row(
-            ui,
-            painter,
-            left,
-            right,
-            row_y,
-            12.0,
-            labels[i],
-            &value,
-            color,
-            OV_QUOTA_GAP,
-        );
-        quota_bar(
-            painter,
-            egui::Rect::from_min_size(
-                Pos2::new(left, row_y + 14.0),
-                Vec2::new((right - left).max(0.0), 4.0),
-            ),
-            meters[i],
-        );
-    }
-
-    trunc(
-        ui,
-        egui::Rect::from_min_size(Pos2::new(left, bounds.top() + 106.0), Vec2::new(80.0, 14.0)),
-        Align2::LEFT_CENTER,
-        "账期剩余",
-        FontId::proportional(CARD_TITLE_PT),
-        MUTED,
-    );
-    let (days_text, days_color) = match account.usage.as_ref() {
-        Some(usage) => (
-            format!("{} 天", usage::days_left(usage.monthly.resets_at, Utc::now())),
-            TEXT,
-        ),
-        None => ("—".to_string(), MUTED),
-    };
-    trunc(
-        ui,
-        egui::Rect::from_min_size(
-            Pos2::new(right - 100.0, bounds.top() + 104.0),
-            Vec2::new(100.0, 16.0),
-        ),
-        Align2::RIGHT_CENTER,
-        &days_text,
-        FontId::proportional(13.5 * 4.0 / 3.0),
-        days_color,
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3468,19 +3419,19 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_anchors_add_and_toggle_at_bottom() {
+    fn sidebar_island_controls_stack_above_add() {
         for size in TEST_SIZES {
             let geometry = sidebar_geometry(size);
             assert_eq!(geometry.panel.2, SIDEBAR_W);
             assert_eq!(geometry.panel.3, size.y - PAGE_MARGIN * 2.0);
             assert!(geometry.list.3 > 40.0, "account list collapsed: {size:?}");
-            assert!(geometry.add.1 > geometry.list.1);
-            assert!(geometry.add.1 + geometry.add.3 <= geometry.toggle.1);
-            assert_eq!(
-                geometry.toggle.1 + geometry.toggle.3,
-                size.y - PAGE_MARGIN
-            );
-            assert!(geometry.toggle.1 + geometry.toggle.3 <= geometry.panel.1 + geometry.panel.3);
+            assert_eq!(geometry.add.1, size.y - PAGE_MARGIN - 38.0);
+            assert_eq!(geometry.add.1 + geometry.add.3, size.y - PAGE_MARGIN);
+            assert_eq!(geometry.close_row.3, 26.0);
+            assert!(geometry.island.1 + geometry.island.3 <= geometry.close_row.1);
+            assert!(geometry.close_row.1 + geometry.close_row.3 <= geometry.anchors.1);
+            assert!(geometry.anchors.1 + geometry.anchors.3 <= geometry.add.1);
+            assert!(geometry.list.1 + geometry.list.3 <= geometry.island.1 - 10.0);
         }
     }
 
